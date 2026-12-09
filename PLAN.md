@@ -33,6 +33,8 @@ has not enabled tracking.
   TaskGroup behavior.
 - No automatic discovery, external persistence, web UI, event subscription API,
   or cross-thread/cross-event-loop support in the initial implementation.
+- HTTP polling and WebSocket streaming are application adapters over the same
+  snapshots, not built-in network servers or a new event subscription API.
 
 ## Proposed developer API
 
@@ -60,6 +62,8 @@ Public exports, with exact names to use consistently in implementation:
   and optionally replaces the latest message.
 - `StatusTracker.snapshot()`: returns an immutable session snapshot with its
   state and optional root tree, suitable for another application or renderer.
+- `SessionSnapshot.to_dict()`: converts a snapshot to JSON-compatible primitive
+  values using the suggested versioned representation below; performs no I/O.
 - `TerminalRenderer(tracker, *, file=None, refresh_interval=0.1)`: async context
   manager that displays status without running or owning application tasks.
 
@@ -318,6 +322,289 @@ public clock configuration API.
 The tracking core must be usable without starting the terminal renderer, and
 must not import or perform terminal I/O.
 
+## Suggested JSON response for status polling
+
+An application could expose `GET /jobs/{job_id}/status`, returning an envelope
+with its own job identifier and the serialized session snapshot:
+
+```python
+payload = {
+    "job_id": job_id,
+    "status": tracker.snapshot().to_dict(),
+}
+```
+
+The application owns the job-to-tracker lookup, HTTP endpoint, authorization,
+polling interval, and retention policy. The library supplies the snapshot and
+JSON-compatible conversion, not an HTTP server or job registry.
+
+The following illustrative response shows two parallel service checks. One has
+finished; the other is waiting and has made fifty readiness checks. Those fifty
+calls appear as one logical child, not fifty entries:
+
+```json
+{
+  "job_id": "job-123",
+  "status": {
+    "schema_version": 1,
+    "state": "running",
+    "root": {
+      "id": "task-1",
+      "parent_id": null,
+      "name": "Check services",
+      "state": "running",
+      "elapsed_seconds": 50.5,
+      "progress": {
+        "mode": "children",
+        "completed": 1,
+        "total": 2,
+        "remaining": 1
+      },
+      "manual_attempts": 0,
+      "attempt_summary": null,
+      "message": null,
+      "error": null,
+      "child_counts": {
+        "total": 2, "succeeded": 1, "failed": 0, "cancelled": 0, "active": 1
+      },
+      "children": [
+        {
+          "id": "task-2",
+          "parent_id": "task-1",
+          "name": "Check service A",
+          "state": "succeeded",
+          "elapsed_seconds": 0.1,
+          "progress": {
+            "mode": "manual",
+            "completed": 0,
+            "total": null,
+            "remaining": null
+          },
+          "manual_attempts": 0,
+          "attempt_summary": null,
+          "message": "Ready",
+          "error": null,
+          "child_counts": {
+            "total": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "active": 0
+          },
+          "children": []
+        },
+        {
+          "id": "task-3",
+          "parent_id": "task-1",
+          "name": "Wait for service B",
+          "state": "running",
+          "elapsed_seconds": 50.4,
+          "progress": {
+            "mode": "manual",
+            "completed": 0,
+            "total": null,
+            "remaining": null
+          },
+          "manual_attempts": 0,
+          "attempt_summary": null,
+          "message": "Not ready; checking again shortly",
+          "error": null,
+          "child_counts": {
+            "total": 1, "succeeded": 0, "failed": 0, "cancelled": 0, "active": 1
+          },
+          "children": [
+            {
+              "id": "task-4",
+              "parent_id": "task-3",
+              "name": "Poll service B status",
+              "state": "running",
+              "elapsed_seconds": 50.4,
+              "progress": {
+                "mode": "manual",
+                "completed": 0,
+                "total": null,
+                "remaining": null
+              },
+              "manual_attempts": 0,
+              "attempt_summary": {
+                "count": 50,
+                "failure_count": 0,
+                "active": false,
+                "latest_state": "succeeded",
+                "latest_error": null,
+                "cumulative_seconds": 0.5,
+                "last_seconds": 0.01
+              },
+              "message": null,
+              "error": null,
+              "child_counts": {
+                "total": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "active": 0
+              },
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+### Response conventions
+
+- `job_id` belongs to the application's envelope, not the snapshot. Node IDs are
+  opaque and stable across polls within that session; they are not globally
+  unique job identifiers.
+- `schema_version` versions the snapshot representation independently of the
+  application endpoint. Use strings for states and modes, JSON numbers for
+  counts/durations, `null` for unknown/not-applicable values, and arrays for
+  children. Do not expose dataclasses, exceptions, or enum objects directly.
+- `state` at session level tells the client when to stop polling: `succeeded`,
+  `failed`, and `cancelled` are terminal. Both `pending` and `running` are
+  nonterminal; a snapshot can have `"root": null` before a root scope starts.
+- `progress.remaining` is `total - completed` when a total is known, otherwise
+  `null`. In child mode it means children not yet successfully completed,
+  including failed/cancelled children; consult `child_counts` to distinguish
+  unsuccessful work from work still active.
+- A successful manual-progress node may have zero reported units and an unknown
+  total, as service A does above. State and reported work are separate facts.
+- `child_counts` describes immediate registered logical children, not all future
+  work or all descendants. Its `active` count includes open consolidated groups,
+  even between attempts.
+- `manual_attempts` reflects explicit `record_attempt()` calls.
+  `attempt_summary` is `null` for ordinary nodes and contains automatic
+  consolidation metrics for grouped checks. Do not add these two counters
+  together as an inferred number of waiter-loop iterations.
+- In the example, `latest_state="succeeded"` means the last check returned
+  normally, not that the service was ready. The aggregate remains running until
+  its waiter closes; `attempt_summary.active=false` means it is between checks.
+- `error` is `null` or a lightweight description of a failed node.
+  `attempt_summary.latest_error` describes the latest failed attempt, if any;
+  earlier failures remain represented by `failure_count`, not an error history.
+- All durations use seconds, are nonnegative finite numbers, and share the
+  snapshot's single monotonic clock reading for active measurements. Do not
+  expose raw monotonic timestamps, which clients cannot interpret as dates.
+- A response is a full snapshot, not an event stream. Clients replace their
+  previous state using stable IDs; nodes from superseded attempt subtrees may
+  disappear. Polling does not itself create nodes or increment attempt counts.
+- Final snapshots remain available according to the application's retention
+  policy; no session needs to remain active merely so it can be polled.
+- Task names, messages, and error descriptions may contain application data.
+  The application must authorize access and sanitize public responses as needed;
+  never serialize traceback objects or arbitrary task return values.
+
+## Suggested WebSocket live-status delivery
+
+An application could expose `WS /jobs/{job_id}/status` for clients that want
+ongoing updates without making repeated HTTP requests. Reuse exactly the same
+serialized session snapshot as HTTP polling; only the transport envelope changes.
+
+Start with full snapshots at a bounded interval, for example every 200 ms, rather
+than introducing per-mutation events or JSON patches. This is server-side
+sampling pushed over a WebSocket, not a lossless change stream. It also refreshes
+elapsed time while application work is waiting without emitting status changes.
+No new public subscription API or WebSocket dependency is needed in the core.
+
+### Connection lifecycle and message shape
+
+1. Authenticate and authorize access to the requested job before accepting the
+   connection. The application resolves the job to its existing tracker.
+2. Send the latest snapshot immediately, including when the job is pending or
+   already complete.
+3. Send another full snapshot at the configured interval while the session is
+   pending or running.
+4. On observing `succeeded`, `failed`, or `cancelled`, send that final snapshot
+   and then close normally with WebSocket close code `1000`. An application task
+   failure is reported in the snapshot, not as a transport failure.
+
+For example, the first message for a job that has not started yet could be:
+
+```json
+{
+  "type": "status.snapshot",
+  "job_id": "job-123",
+  "sequence": 1,
+  "status": {
+    "schema_version": 1,
+    "state": "pending",
+    "root": null
+  }
+}
+```
+
+Later messages carry the complete root tree shown in the HTTP response example.
+`sequence` increases for each message sent on this connection; it is not a
+persisted revision of the job. A new connection starts again at one.
+
+### Application adapter sketch
+
+This helper illustrates the sending loop using common asynchronous socket
+methods. The host framework supplies `send_json()` and `close()`; its endpoint
+handler owns acceptance, authentication, disconnect detection, and reporting
+transport exceptions. This is not a proposed library API:
+
+```python
+async def send_status_updates(websocket, tracker, job_id):
+    sequence = 0
+    terminal_states = {"succeeded", "failed", "cancelled"}
+
+    while True:
+        snapshot = tracker.snapshot().to_dict()
+        sequence += 1
+        async with asyncio.timeout(5):
+            await websocket.send_json({
+                "type": "status.snapshot",
+                "job_id": job_id,
+                "sequence": sequence,
+                "status": snapshot,
+            })
+
+        if snapshot["state"] in terminal_states:
+            async with asyncio.timeout(5):
+                await websocket.close(code=1000)
+            return
+
+        await asyncio.sleep(0.2)
+```
+
+Import `asyncio` in the adapter's module. Use the same frozen snapshot for both
+the payload and terminal-state check so a completion between reads cannot cause
+the final snapshot to be skipped.
+
+### Delivery, cleanup, and deployment considerations
+
+- Keep at most one send in flight per connection. Await it before sampling
+  again; do not enqueue every intermediate snapshot or spawn a send task on
+  every interval. A slow client receives a later current snapshot instead of
+  an unbounded backlog. This does not guarantee delivery of every transition.
+- Apply a send deadline, as above. If it expires, the application reports the
+  timeout and closes/cleans up the connection; do not label it successful task
+  completion. Bound transport buffers and message sizes in the host framework
+  as well.
+- The endpoint handler should recognize its framework's specific disconnect
+  exception and clean up normally. Unexpected errors must be logged/reported,
+  not hidden by a broad catch. Configure protocol ping/pong and disconnect
+  detection in the host framework rather than mixing them into task status.
+- Run the sender within the connection handler's lifetime, not as an unowned
+  background task. On disconnect or handler cancellation, stop and await any
+  connection-local helper tasks. Do not cancel the independently owned
+  application job; losing a viewer must not stop provisioning.
+- Multiple viewers can read the same tracker independently, as long as they run
+  in its supported event loop. Closing one viewer does not close the session.
+- Clients replace their displayed tree with each complete snapshot. On an
+  unexpected disconnect, reconnect with bounded backoff and receive the current
+  snapshot immediately. No replay cursor, missed-event recovery, or exactly-once
+  delivery is promised.
+- Clients stop reconnecting once a terminal snapshot has been received. A
+  normal close without such a snapshot is not proof of job completion; reconnect
+  or use HTTP polling to determine the job's actual state.
+- Terminal snapshots remain available through either transport according to the
+  application's retention policy, including when completion occurred while a
+  client was disconnected.
+- Apply the HTTP example's data-sanitization rules. Use secure WebSockets
+  (`wss://`) outside local development and validate browser origins as
+  appropriate for the application's authentication scheme.
+- A tracker is in-memory and event-loop-local. If jobs execute in another
+  process or an application uses multiple workers, the application needs routing
+  to the owning worker or an external snapshot store/message transport. Neither
+  mechanism is included in this initial library design.
+
 ## Rich renderer
 
 - Add Rich with `uv add rich`; do not edit the lockfile manually.
@@ -349,7 +636,8 @@ must not import or perform terminal I/O.
 ## Implementation todos
 
 1. Implement the structured core and public types in focused private modules,
-   with exports in `src/asyncio_task_status/__init__.py`.
+   with exports in `src/asyncio_task_status/__init__.py`, including versioned
+   JSON-compatible snapshot conversion.
 2. Implement explicit session execution, ContextVar-backed scopes, async
    decorators, context-local helpers, and no-op instrumentation. Share lifecycle
    and validation logic between the decorator and context-manager APIs.
@@ -360,6 +648,8 @@ must not import or perform terminal I/O.
 6. Document the API and limitations in `README.md`; add a runnable example under
    `examples/` demonstrating decorators, nested TaskGroups, child progress,
    consolidated polling, and starting work separately from displaying it.
+   Include the suggested HTTP response and WebSocket adapter/lifecycle without
+   adding a web framework or WebSocket dependency.
 7. Run targeted tests, then the small full suite and the repository quality
    checks. Review the diff for public API consistency and scope.
 
@@ -408,6 +698,11 @@ Core and integration cases:
   outcome without counting multiple completed children.
 - Manual attempt reporting also works for uninstrumented checks without
   inventing automatic loop-iteration counts.
+- Snapshot dictionaries serialize with standard-library
+  `json.dumps(..., allow_nan=False)`. Cover pending/rootless, running, failed,
+  cancelled, and successful sessions; known/unknown totals; and consolidated
+  attempt fields. Verify the documented response shape, terminal-state behavior,
+  stable IDs across polls, and that polling does not mutate tracking state.
 
 Renderer cases:
 
@@ -422,6 +717,17 @@ Renderer cases:
   the renderer neither swallows nor replaces application failures.
 - Use controlled synchronization and a fake clock where appropriate, not
   real-time sleep thresholds.
+
+WebSocket adapter example checks:
+
+- Validate the illustrated message shape reuses the HTTP snapshot schema.
+- If the sending helper is included as executable example code, use a fake
+  socket and controlled scheduling to check immediate initial output,
+  increasing per-connection sequence numbers, final output before normal close,
+  and immediate final output for a job already complete.
+- Check that slow sends do not create a queue of pending send tasks, timeouts
+  surface, and disconnect/cancellation ends the sender without cancelling the
+  application job. Do not add a network-test framework for this example.
 
 Commands:
 
