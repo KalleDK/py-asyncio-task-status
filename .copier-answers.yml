@@ -1,0 +1,9 @@
+_commit: v1.3.18
+_src_path: https://github.com/KalleDK/copier-python.git
+email: git@k-moeller.dk
+full_name: Kalle M. Aagaard
+module_slug: asyncio_task_status
+project_description: A way to track and show status of long tasks
+project_name: Asyncio Task Status
+python_version: '3.14'
+use_defaults: true

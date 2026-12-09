@@ -1,0 +1,45 @@
+[project]
+name = "asyncio-task-status"
+version = "0.1.0"
+description = "A way to track and show status of long tasks"
+readme = "README.md"
+requires-python = ">=3.14"
+authors = [
+    {name = "Kalle M. Aagaard", email = "git@k-moeller.dk"},
+]
+maintainers = [
+    {name = "Kalle M. Aagaard", email = "git@k-moeller.dk"},
+]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.14",
+]
+dependencies = [
+]
+
+[project.urls]
+Homepage = "https://github.com/KalleDK/py-asyncio-task-status"
+Documentation = "https://github.com/KalleDK/py-asyncio-task-status"
+Repository = "https://github.com/KalleDK/py-asyncio-task-status.git"
+
+[dependency-groups]
+test = [
+    "pytest>=9.1.1",
+]
+stubs = []
+
+[build-system]
+requires = ["uv_build>=0.12.4,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "asyncio_task_status"
+
+[tool.pyright]
+include = ["src", "tests", "examples"]
+typeCheckingMode = "strict"
+pythonVersion = "3.14"
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
