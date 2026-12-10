@@ -113,10 +113,11 @@ def test_blocked_sends_do_not_queue_or_cancel_the_job(stop: str, monkeypatch: py
 
 
 def test_documented_json_examples_match_the_public_models() -> None:
-    plan = Path("PLAN.md").read_text()
-    examples = re.findall(r"```json\n(.*?)\n```", plan, re.DOTALL)
+    readme = Path("README.md").read_text()
+    examples = re.findall(r"```json\n(.*?)\n```", readme, re.DOTALL)
     assert examples
     for example in examples:
         payload = json.loads(example)
-        snapshot = ts.SessionSnapshot.model_validate_json(json.dumps(payload["status"], allow_nan=False))
-        assert snapshot.to_dict() == payload["status"]
+        snapshot_payload = payload.get("status", payload)
+        snapshot = ts.SessionSnapshot.model_validate_json(json.dumps(snapshot_payload, allow_nan=False))
+        assert snapshot.to_dict() == snapshot_payload

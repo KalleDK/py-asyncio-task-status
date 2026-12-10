@@ -69,6 +69,34 @@ finished, preferably using a TaskGroup. Tracking does not await or cancel your
 application tasks for you. Custom `context=` arguments can opt out of inherited
 tracking. Late children inheriting a closed scope raise `TrackingError`.
 
+### Public API
+
+- `StatusTracker()` creates an independent tracking session without starting
+  application work.
+- `StatusTracker.run(coroutine)` activates tracking inside the task awaiting the
+  coroutine, restores the caller's context on exit, and returns or propagates
+  the coroutine's result.
+- `asyncstatus(name, *, total=None, waiter=False)` decorates async operations.
+- `task(name, *, total=None, waiter=False)` creates a synchronous inline scope
+  and returns a `TaskStatus` handle.
+- `get_status()` returns the innermost active handle or a no-op handle outside
+  a session. It does not start a session.
+- `update(message=...)`, `set_total(total)`, and
+  `record_attempt(*, message=None)` update the innermost active scope.
+- `TaskStatus.update(...)`, `TaskStatus.set_total(...)`, and
+  `TaskStatus.record_attempt(...)` update a specific scope. Retained handles
+  refer to their original scope and are closed when that scope exits.
+- `StatusTracker.snapshot()` returns a detached `SessionSnapshot`.
+- `SessionSnapshot.to_dict()` returns JSON-compatible primitives.
+- `TerminalRenderer(tracker, *, file=None,
+  refresh_interval=timedelta(seconds=0.1))` attaches an async terminal view
+  without running or owning application tasks.
+
+Decorators preserve function arguments, metadata, return values, and exception
+behavior. Inline and decorated scopes share the same validation and lifecycle
+rules. Tracker and inline scope instances are single-use; decorated functions
+are reusable.
+
 ## Progress and attempts
 
 - Progress counts each successful direct logical child once. Grandchildren and
@@ -145,8 +173,24 @@ The session is `pending` before execution, `running` during execution, and then
 state (`snapshot.state.terminal`). Read snapshots without starting a renderer;
 attaching a viewer never activates or owns the job.
 
-See the [plan's full response example](PLAN.md#suggested-json-response-for-status-polling)
-for a running tree and consolidation fields.
+Node IDs are opaque and stable for the lifetime of a session, but are not global
+job identifiers. A response is a full snapshot, not an event stream: replace the
+previous client state using the stable IDs. Nodes in superseded consolidated
+attempt subtrees may disappear.
+
+The snapshot representation uses `schema_version: 2`. JSON state values are
+strings, counts and durations are JSON numbers, unknown or not-applicable values
+are `null`, and children are arrays. Durations are nonnegative finite seconds;
+Python snapshot fields use `datetime.timedelta`. The `error` and
+`attempt_summary.latest_error` fields are lightweight descriptions, not
+exception or traceback objects.
+
+`progress.remaining` is `total - completed` when a total is known, otherwise
+`null`. It includes failed and cancelled children. Use `child_counts` to
+distinguish active, succeeded, failed, and cancelled immediate children.
+`manual_attempts` is for explicit `record_attempt()` calls;
+`attempt_summary` is for automatic waiter consolidation. Do not add these
+counters together to infer application loop iterations.
 
 ## WebSocket live updates
 
@@ -217,8 +261,6 @@ uv run examples/provision.py --json
 - Exception descriptions and messages may contain application data; sanitize
   responses before exposing them to external clients. Return values and
   traceback objects are not stored in snapshots.
-
-See [PLAN.md](PLAN.md) for the detailed semantics and transport suggestions.
 
 ## Development
 
