@@ -10,8 +10,7 @@ from rich.live import Live
 from rich.text import Text
 from rich.tree import Tree
 
-from ._models import SessionSnapshot, TaskSnapshot, TaskState
-from ._tracking import StatusTracker, TrackingError
+from asyncio_task_status import SessionSnapshot, StatusTracker, TaskSnapshot, TaskState, TrackingError
 
 _logger = logging.getLogger(__name__)
 _styles = {
@@ -24,16 +23,18 @@ _styles = {
 
 
 def _label(node: TaskSnapshot) -> Text:
-    label = Text(f"[{node.state.value}] ", style=_styles[node.state])
+    label = Text(f"{node.state.icon} ", style=_styles[node.state])
+
     label.append(node.name, style="")
     label.append(f" ({node.elapsed_seconds.total_seconds():.2f}s)", style="dim")
     progress = node.progress
-    if progress.mode == "children" or progress.total is not None or progress.completed:
-        unit = "children" if progress.mode == "children" else "units"
-        total = "?" if progress.total is None else str(progress.total)
-        label.append(f" | {progress.completed}/{total} {unit}", style="")
-        if progress.remaining is not None:
-            label.append(f", {progress.remaining} remaining", style="")
+
+    if progress.total is not None:
+        label.append(f" | {progress.completed}/{progress.total} children", style="")
+
+    if progress.remaining is not None:
+        label.append(f", {progress.remaining} remaining", style="")
+
     if node.child_counts.total:
         counts = node.child_counts
         label.append(
@@ -48,7 +49,7 @@ def _label(node: TaskSnapshot) -> Text:
         label.append(f" | {summary.count} checks, {summary.failure_count} failures", style="")
         latest = summary.latest_state.value if summary.latest_state is not None else "none"
         activity = "checking" if summary.active else "between checks" if not node.state.terminal else "finished"
-        label.append(f", latest: {latest}, {activity}", style="")
+        label.append(f", last check: {latest}, {activity}", style="")
         label.append(f", {summary.cumulative_seconds.total_seconds():.2f}s in checks", style="")
         if summary.latest_error is not None:
             label.append(f" | last error: {summary.latest_error}", style="red")

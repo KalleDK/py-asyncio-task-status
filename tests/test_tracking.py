@@ -19,7 +19,7 @@ def root(tracker: ts.StatusTracker) -> ts.TaskSnapshot:
 def test_native_taskgroups_and_context_local_updates() -> None:
     tracker = ts.StatusTracker()
 
-    @ts.asyncstatus("worker", total=1, progress=ts.ProgressMode.CHILDREN)
+    @ts.asyncstatus("worker", total=1)
     async def worker(name: str) -> None:
         ts.update(message=name)
         async with asyncio.TaskGroup() as group:
@@ -30,7 +30,7 @@ def test_native_taskgroups_and_context_local_updates() -> None:
             await asyncio.sleep(0)
             ts.update(message=f"step-{name}")
 
-    @ts.asyncstatus("root", total=2, progress=ts.ProgressMode.CHILDREN)
+    @ts.asyncstatus("root", total=2)
     async def work() -> None:
         ts.update(message="parent")
         async with asyncio.TaskGroup() as group:
@@ -51,7 +51,8 @@ def test_decorator_preserves_call_contract_and_noop_usage() -> None:
     async def original(value: int, *, extra: int = 2) -> int:
         """Original metadata."""
         with ts.task("inline", total=1):
-            ts.advance()
+            with ts.task("child"):
+                pass
             ts.update(message="done")
             ts.record_attempt()
         return value + extra
@@ -63,12 +64,12 @@ def test_decorator_preserves_call_contract_and_noop_usage() -> None:
     assert asyncio.run(wrapped(3, extra=4)) == 7
     ts.update(message="unconfigured")
     ts.set_total(1)
-    ts.advance()
     ts.record_attempt()
-    with ts.task("untracked", total=0), pytest.raises(ValueError, match="exceed"):
-        ts.advance()
     with pytest.raises(ValueError, match="empty"):
         ts.task("")
+    assert not hasattr(ts, "advance")
+    assert not hasattr(ts.TaskStatus, "advance")
+    assert not hasattr(ts, "ProgressMode")
 
 
 def test_sessions_and_nested_session_restore_context() -> None:
@@ -99,31 +100,28 @@ def test_sessions_and_nested_session_restore_context() -> None:
     assert root(other).message == "other"
 
 
-def test_progress_validation_and_detached_pydantic_snapshots() -> None:
+def test_child_progress_validation_and_detached_pydantic_snapshots() -> None:
     tracker = ts.StatusTracker()
 
     @ts.asyncstatus("root")
     async def work() -> None:
-        ts.advance(2)
+        ts.set_total(2)
         first = tracker.snapshot()
-        ts.set_total(3)
-        ts.advance()
+        with ts.task("child"):
+            pass
+        ts.set_total(1)
         ts.record_attempt(message="attempt")
         assert first.root is not None
-        assert first.root.progress.total is None
-        assert first.root.progress.completed == 2
+        assert first.root.progress.total == 2
+        assert first.root.progress.completed == 0
+        assert first.root.progress.model_dump() == {"completed": 0, "total": 2, "remaining": 2}
         assert root(tracker).progress.remaining == 0
-        with pytest.raises(ValueError, match="exceed"):
-            ts.advance()
-        with pytest.raises(ValueError, match="below"):
-            ts.set_total(2)
+        with pytest.raises(ValueError, match="registered"):
+            ts.set_total(0)
         with pytest.raises(TypeError, match="integer"):
             ts.set_total(True)
-        with pytest.raises(TypeError, match="integer"):
-            ts.advance(True)
-        for amount in (0, -1):
-            with pytest.raises(ValueError):
-                ts.advance(amount)
+        with pytest.raises(ValueError):
+            ts.set_total(-1)
         with pytest.raises(ValidationError, match="frozen"):
             first.state = ts.TaskState.FAILED
         assert isinstance(first, ts.SessionSnapshot)
@@ -135,16 +133,16 @@ def test_progress_validation_and_detached_pydantic_snapshots() -> None:
     encoded = json.dumps(snapshot.to_dict(), allow_nan=False)
     assert ts.SessionSnapshot.model_validate_json(encoded) == snapshot
     assert json.loads(snapshot.model_dump_json()) == snapshot.to_dict()
-    assert ts.SessionSnapshot.model_json_schema()["properties"]["schema_version"]["const"] == 1
+    assert ts.SessionSnapshot.model_json_schema()["properties"]["schema_version"]["const"] == 2
     payload = snapshot.to_dict()
     payload["root"] = None
     assert tracker.snapshot().root is not None
 
 
-def test_child_progress_counts_logical_direct_successes_only() -> None:
+def test_progress_counts_logical_direct_successes_only() -> None:
     tracker = ts.StatusTracker()
 
-    @ts.asyncstatus("root", total=3, progress=ts.ProgressMode.CHILDREN)
+    @ts.asyncstatus("root", total=3)
     async def work() -> None:
         with ts.task("successful"), ts.task("grandchild"):
             pass
@@ -167,13 +165,11 @@ def test_child_progress_counts_logical_direct_successes_only() -> None:
     assert node.child_counts == ts.ChildCounts(total=3, succeeded=1, failed=1, cancelled=1, active=0)
 
 
-def test_child_mode_limits_and_zero_total() -> None:
+def test_child_total_limits_and_zero_total() -> None:
     tracker = ts.StatusTracker()
 
-    @ts.asyncstatus("root", total=0, progress=ts.ProgressMode.CHILDREN)
+    @ts.asyncstatus("root", total=0)
     async def work() -> None:
-        with pytest.raises(ts.TrackingError, match="manual"):
-            ts.advance()
         with pytest.raises(ValueError, match="parent's total"), ts.task("too many"):
             pass
         ts.set_total(None)
@@ -185,18 +181,6 @@ def test_child_mode_limits_and_zero_total() -> None:
     asyncio.run(tracker.run(work()))
     assert root(tracker).progress.completed == 1
     assert root(tracker).progress.total is None
-
-
-def test_scope_success_does_not_fill_manual_progress() -> None:
-    tracker = ts.StatusTracker()
-
-    @ts.asyncstatus("root", total=10)
-    async def work() -> None:
-        ts.advance(2)
-
-    asyncio.run(tracker.run(work()))
-    assert root(tracker).state == ts.TaskState.SUCCEEDED
-    assert root(tracker).progress.remaining == 8
 
 
 def test_taskgroup_preserves_failure_group_and_cancels_siblings() -> None:
@@ -302,7 +286,7 @@ def test_late_child_and_closed_handle_are_rejected() -> None:
 
 def test_root_requirements_single_use_and_pending_snapshots() -> None:
     tracker = ts.StatusTracker()
-    assert tracker.snapshot().to_dict() == {"schema_version": 1, "state": "pending", "root": None}
+    assert tracker.snapshot().to_dict() == {"schema_version": 2, "state": "pending", "root": None}
 
     async def empty() -> None:
         pass
@@ -390,10 +374,10 @@ def test_public_models_require_nonnegative_timedeltas_and_reject_nonfinite_value
     for value in (float("nan"), float("inf"), timedelta(seconds=-1), 0.0):
         with pytest.raises(ValidationError):
             ts.AttemptSummary.model_validate({**fields, "cumulative_seconds": value})
-    progress = ts.ProgressSnapshot.model_validate({"mode": "manual", "completed": 0, "total": None, "remaining": None})
-    assert progress.mode is ts.ProgressMode.MANUAL
+    progress = ts.ProgressSnapshot.model_validate({"completed": 0, "total": None, "remaining": None})
+    assert progress.completed == 0
     with pytest.raises(ValidationError):
-        ts.ProgressSnapshot.model_validate({"mode": "manual", "completed": "1", "total": None, "remaining": None})
+        ts.ProgressSnapshot.model_validate({"completed": "1", "total": None, "remaining": None})
 
 
 def test_caught_child_failures_restore_the_parent_scope() -> None:

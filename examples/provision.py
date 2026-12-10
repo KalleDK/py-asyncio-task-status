@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 
 import asyncio_task_status as ts
+from asyncio_task_status.renderer.terminal import TerminalRenderer
 
 
 @dataclass
@@ -16,7 +17,7 @@ class Client:
         await asyncio.sleep(0.5)
 
     async def is_ready(self) -> bool:
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(1)
         self.checks_remaining = max(0, self.checks_remaining - 1)
         if self.fails and self.checks_remaining == 0:
             raise RuntimeError(f"{self.name} failed readiness checks")
@@ -25,6 +26,7 @@ class Client:
 
 @ts.asyncstatus("Poll client status")
 async def get_client_status(client: Client) -> bool:
+    await asyncio.sleep(1)
     return await client.is_ready()
 
 
@@ -35,10 +37,10 @@ async def wait_until_ready(client: Client) -> None:
             ts.update(message=f"{client.name}: ready")
             return
         ts.update(message=f"{client.name}: not ready; checking again shortly")
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.03)
 
 
-@ts.asyncstatus("Provision server", total=2, progress=ts.ProgressMode.CHILDREN)
+@ts.asyncstatus("Provision server", total=2)
 async def provision_server(client: Client) -> None:
 
     ts.update(message=client.name)
@@ -47,7 +49,7 @@ async def provision_server(client: Client) -> None:
     await wait_until_ready(client)
 
 
-@ts.asyncstatus("Provision servers", progress=ts.ProgressMode.CHILDREN)
+@ts.asyncstatus("Provision servers")
 async def provision_servers(clients: list[Client]) -> None:
     ts.set_total(len(clients))
     async with asyncio.TaskGroup() as group:
@@ -63,13 +65,13 @@ async def start_provision_all(clients: list[Client]) -> tuple[ts.StatusTracker, 
 
 async def main(*, json_output: bool) -> None:
     tracker, background = await start_provision_all(
-        [Client("server-a", 10), Client("server-b", 40), Client("server-c", 20, fails=True)]
+        [Client("server-a", 3), Client("server-b", 7), Client("server-c", 5, fails=True)]
     )
     if json_output:
         await background
         print(json.dumps({"job_id": "example-job", "status": tracker.snapshot().to_dict()}, indent=2, allow_nan=False))
     else:
-        async with ts.TerminalRenderer(tracker):
+        async with TerminalRenderer(tracker):
             await background
 
 

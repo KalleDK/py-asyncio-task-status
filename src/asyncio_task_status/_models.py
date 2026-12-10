@@ -5,12 +5,6 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, ValidationInfo
 
-
-class ProgressMode(StrEnum):
-    MANUAL = "manual"
-    CHILDREN = "children"
-
-
 type JSONValue = JsonValue
 
 
@@ -36,11 +30,19 @@ type Duration = Annotated[
 
 
 class TaskState(StrEnum):
-    PENDING = "pending"
-    RUNNING = "running"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
+    icon: str
+
+    def __new__(cls, value: str, icon: str):
+        obj = str.__new__(cls, value)
+        obj._value_ = value
+        obj.icon = icon
+        return obj
+
+    PENDING = "pending", "⏳"
+    RUNNING = "running", "🏃"
+    SUCCEEDED = "succeeded", "✅"
+    FAILED = "failed", "❌"
+    CANCELLED = "cancelled", "🚫"
 
     @property
     def terminal(self) -> bool:
@@ -55,7 +57,6 @@ class _Snapshot(BaseModel):
 
 
 class ProgressSnapshot(_Snapshot):
-    mode: ProgressMode = Field(strict=False)
     completed: int = Field(ge=0)
     total: int | None = Field(ge=0)
     remaining: int | None = Field(ge=0)
@@ -95,6 +96,6 @@ class TaskSnapshot(_Snapshot):
 
 
 class SessionSnapshot(_Snapshot):
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
     state: TaskState
     root: TaskSnapshot | None

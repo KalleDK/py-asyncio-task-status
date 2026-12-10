@@ -16,7 +16,6 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.14.4",
-    "rich>=15.0.0",
 ]
 
 [project.urls]
@@ -24,9 +23,15 @@ Homepage = "https://github.com/KalleDK/py-asyncio-task-status"
 Documentation = "https://github.com/KalleDK/py-asyncio-task-status"
 Repository = "https://github.com/KalleDK/py-asyncio-task-status.git"
 
+[project.optional-dependencies]
+rich = [
+    "rich>=15.0.0",
+]
+
 [dependency-groups]
 test = [
     "pytest>=9.1.1",
+    "rich>=15.0.0",
 ]
 stubs = []
 

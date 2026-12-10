@@ -34,14 +34,14 @@ async def wait_until_ready(client):
     ts.update(message="Ready")
 
 
-@ts.asyncstatus("Provision server", total=2, progress=ts.ProgressMode.CHILDREN)
+@ts.asyncstatus("Provision server", total=2)
 async def provision_server(client):
     with ts.task("Create server"):
         await client.create()
     await wait_until_ready(client)
 
 
-@ts.asyncstatus("Provision servers", progress=ts.ProgressMode.CHILDREN)
+@ts.asyncstatus("Provision servers")
 async def provision_servers(clients):
     ts.set_total(len(clients))
     async with asyncio.TaskGroup() as group:
@@ -71,16 +71,15 @@ tracking. Late children inheriting a closed scope raise `TrackingError`.
 
 ## Progress and attempts
 
-- **Manual progress** is the default: use `ts.set_total(total)` and
-  `ts.advance(amount=1)` for bytes, records, or application-defined work units.
-  Totals may be unknown (`None`) or zero. Increments must be positive integers.
-- **Child progress**, enabled by `progress=ts.ProgressMode.CHILDREN`, counts each successful
-  direct logical child once. Grandchildren and repeated polling attempts do not
-  advance it again. Failed/cancelled children are separate counts, not successful
-  work. `advance()` is invalid in this mode.
+- Progress counts each successful direct logical child once. Grandchildren and
+  repeated polling attempts do not count again. Failed/cancelled children are
+  separate counts, not successful work.
+- Use `ts.set_total(total)` to set or revise the expected child count. Totals may
+  be unknown (`None`) or zero. A known total cannot be below the number of
+  registered children, and registration cannot exceed it.
 - `ts.update(message=...)` replaces the latest message. `ts.get_status()` returns
-  a handle with the same `update`, `advance`, `set_total`, and `record_attempt`
-  methods. Handles close when their invocation exits.
+  a handle with the same `update`, `set_total`, and `record_attempt` methods.
+  Handles close when their invocation exits.
 - `waiter=True` groups repeated sequential calls to the same directly nested
   decorated operation in the same asyncio task. Fifty checks become one child
   with fifty attempts, latest outcome, aggregate failure count, and timing.
@@ -88,14 +87,16 @@ tracking. Late children inheriting a closed scope raise `TrackingError`.
   `task()` scopes remain distinct; use nesting to distinguish independent checks.
 - Application code owns retries and polling intervals. Returning `False` is a
   successful check, not readiness or failure. A group stays running until its
-  waiter exits; its latest attempt outcome is reported separately.
+  waiter exits; its latest attempt outcome is reported separately. If the
+  waiter is cancelled, the group is cancelled even if its latest check
+  succeeded; that check's outcome remains available in `attempt_summary`.
 - For uninstrumented polling, call `ts.record_attempt(message=...)` explicitly.
   Do not double-count a check already recorded by automatic consolidation.
 
-Known remaining work is `total - completed`; in child mode this includes
-failed/cancelled children, so also inspect child-state counts. Successful scope
-exit does not fill in unreported progress. No percentage, weighted progress, or
-ETA is inferred.
+Known remaining work is `total - completed`; this includes failed/cancelled
+children, so also inspect child-state counts. Successful scope exit does not
+fill in unreported child progress. No percentage, weighted progress, or ETA is
+inferred.
 
 Elapsed times are inclusive wall-clock durations measured with a monotonic
 clock; parallel child times are not summed into a parent. Consolidated checks
@@ -125,7 +126,7 @@ A newly created session returns:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "state": "pending",
   "root": null
 }
@@ -134,7 +135,7 @@ A newly created session returns:
 Once instrumentation begins, `root` contains the recursive task tree with:
 
 - Stable session-local `id` and `parent_id`, `name`, `state`, `elapsed_seconds`.
-- `progress`: `mode`, `completed`, `total`, `remaining`.
+- `progress`: `completed`, `total`, `remaining`.
 - `child_counts`: `total`, `succeeded`, `failed`, `cancelled`, `active`.
 - `manual_attempts`, optional `attempt_summary`, latest `message` and `error`.
 - Ordered `children`, including only the latest subtree of a consolidated check.
@@ -168,7 +169,7 @@ The adapter immediately sends the latest snapshot, then samples every 200 ms:
   "type": "status.snapshot",
   "job_id": "job-123",
   "sequence": 1,
-  "status": {"schema_version": 1, "state": "pending", "root": null}
+  "status": {"schema_version": 2, "state": "pending", "root": null}
 }
 ```
 

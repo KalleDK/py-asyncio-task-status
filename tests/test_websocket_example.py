@@ -47,7 +47,7 @@ def test_stream_sends_initial_and_final_snapshots_with_connection_local_sequence
     socket = Socket(finish_job)
     asyncio.run(send_status_updates(socket, tracker, "job-1"))
     assert [message["sequence"] for message in socket.messages] == [1, 2]
-    assert socket.messages[0]["status"] == {"schema_version": 1, "state": "pending", "root": None}
+    assert socket.messages[0]["status"] == {"schema_version": 2, "state": "pending", "root": None}
     final = socket.messages[-1]["status"]
     assert isinstance(final, dict)
     assert final["state"] == "succeeded"

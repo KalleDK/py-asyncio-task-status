@@ -23,8 +23,8 @@ has not enabled tracking.
 - Rich is an approved new production dependency; add it using `uv add rich`.
 - Use Pydantic for public data models and JSON serialization; add it using
   `uv add pydantic`.
-- Explicit progress mode: manually advanced work units by default, or automatic
-  completion counts for direct logical children with `progress="children"`.
+- Progress counts successful direct logical children; there is no manual
+  progress mode or advance operation.
 - Do not infer overall percentage, weighted progress, remaining duration, or ETA.
 - With `waiter=True`, consolidate repeated sequential instrumented checks into
   logical child entries with attempt counts and latest outcomes. Also support
@@ -47,18 +47,17 @@ Public exports, with exact names to use consistently in implementation:
 - `StatusTracker.run(coroutine)`: async method that establishes the session
   context while awaiting a coroutine, returns its result, and restores context
   on exit. The top-level decorated function supplies the root name.
-- `asyncstatus(name, *, total=None, progress="manual", waiter=False)`: decorator
+- `asyncstatus(name, *, total=None, waiter=False)`: decorator
   for async functions; tracks each invocation without changing its arguments,
   return value, or exception behavior.
-- `task(name, *, total=None, progress="manual", waiter=False)`: equivalent
+- `task(name, *, total=None, waiter=False)`: equivalent
   synchronous context manager for inline steps, returning a `TaskStatus` handle.
 - `get_status()`: returns the current `TaskStatus` handle, or a no-op handle
   outside a session. It never creates or activates a tracking session.
-- `update(message=...)`, `advance(amount=1)`, `set_total(total)`, and
+- `update(message=...)`, `set_total(total)`, and
   `record_attempt(*, message=None)`: convenience functions delegating to the
   current handle. Each has the corresponding handle method below.
 - `TaskStatus.update(message=...)`: replaces the task's latest message.
-- `TaskStatus.advance(amount=1)`: increments completed work units.
 - `TaskStatus.set_total(total)`: sets or revises a known total.
 - `TaskStatus.record_attempt(*, message=None)`: increments the attempt counter
   and optionally replaces the latest message.
@@ -94,14 +93,14 @@ async def wait_until_ready(client):
         await asyncio.sleep(1)
 
 
-@ts.asyncstatus("Provision Server", total=2, progress="children")
+@ts.asyncstatus("Provision Server", total=2)
 async def provision_server(client):
     with ts.task("Create server"):
         await client.create()
     await wait_until_ready(client)
 
 
-@ts.asyncstatus("Provision Servers", progress="children")
+@ts.asyncstatus("Provision Servers")
 async def provision_servers(clients):
     ts.set_total(len(clients))
     async with asyncio.TaskGroup() as group:
@@ -129,20 +128,6 @@ background task, so the final refresh includes the terminal root status.
 
 The same instrumented functions can be called without a session and still
 execute normally. Decorators and inline scopes do not create implicit sessions.
-
-For manual progress, use application-defined units rather than child counts:
-
-```python
-@ts.asyncstatus("Upload")
-async def upload(chunks, *, total_bytes):
-    ts.set_total(total_bytes)
-    for chunk in chunks:
-        await send(chunk)
-        ts.advance(len(chunk))
-```
-
-Here the caller supplies the known byte total. Completed bytes are never
-inferred from calls to `send()`.
 
 ## Tracking semantics
 
@@ -226,33 +211,24 @@ inferred from calls to `send()`.
   secondary renderer error using the repository's available standard-library
   logging mechanism rather than swallowing it.
 
-### Progress modes
+### Child progress
 
-- `progress="manual"` is the default. Completed work changes only through
-  `advance()`, not because child operations finish.
-- `progress="children"` counts each successful direct logical child once.
-  Grandchildren do not also advance the parent. Failed and cancelled children
-  are reported separately and do not count as successful work.
+- Progress counts each successful direct logical child once. Grandchildren do
+  not also count toward the parent. Failed and cancelled children are reported
+  separately and do not count as successful work.
 - A consolidated check counts as one logical child, not one child per attempt.
-  It contributes to child-based completion when its aggregate is finalized.
-- Reject `advance()` in child-progress mode rather than mixing two meanings of
-  completed work.
-- Totals and completed units are nonnegative integers. Totals can be unknown
-  (`None`) or zero; manual increments must be positive, with booleans rejected.
-- Reject updates that would make completed work exceed a known total or reduce
-  a total below completed work. In child mode, reject registration of a new
-  distinct child beyond a known total, allowing already registered children to
-  finish without an accounting error during cleanup.
-- Successful scope exit does not automatically fill in incomplete work units.
-  Lifecycle success and explicitly reported progress are separate facts.
-- Show completed units even when the total is unknown; show remaining units
-  only when the total is known.
+  It contributes to the parent's completed count when its aggregate succeeds.
+- Totals are nonnegative integers and can be unknown (`None`) or zero. Reject a
+  total below the number of registered children and reject registration beyond
+  a known total.
+- Show successful child counts even when the total is unknown; show remaining
+  children only when the total is known.
 - Compute immediate-child counts separately: total registered, succeeded,
   failed, cancelled, and active; use unambiguous labels.
 - Registered child counts are not the total future workload. A caller can
-  declare that workload with `total` in child mode, as in `len(clients)`, but the
+  declare that workload with `total`, as in `len(clients)`, but the
   library must not infer it from currently registered children.
-- Do not infer a percentage, weighted progress, or ETA in either mode.
+- Do not infer a percentage, weighted progress, or ETA.
 
 ### Waiters and consolidated attempts
 
@@ -275,8 +251,10 @@ inferred from calls to `send()`.
   attempt detail rather than accumulating a history.
 - Keep the aggregate logically running between attempts until the waiter
   closes. Expose whether an attempt is currently active separately. When the
-  waiter closes, finalize an idle aggregate using its last attempt's outcome.
-  An active attempt still follows normal exception/cancellation unwinding.
+  waiter closes, finalize an idle aggregate using its last attempt's outcome,
+  unless the waiter was cancelled, in which case the aggregate is cancelled.
+  The latest attempt's outcome remains separately available. An active
+  attempt still follows normal exception/cancellation unwinding.
 - Preserve the overall waiter's elapsed time, including sleeps. For each
   consolidated child, report the wall-clock window from its first attempt
   through finalization, cumulative time spent inside attempts, and last-attempt
@@ -311,8 +289,8 @@ snapshot includes its state and optional root; a pending session has no root yet
 Each task snapshot includes:
 
 - Stable node ID and parent ID, task name, and state.
-- Elapsed duration as `timedelta`, progress mode, completed work, optional total
-  and remaining work.
+- Elapsed duration as `timedelta`, successful-child count, optional total and
+  remaining child count.
 - Explicit attempt count, latest message, and optional error description.
 - For consolidated checks: automatic attempt count, failure count, latest
   attempt outcome, whether an attempt is active, cumulative and last-attempt
@@ -351,7 +329,7 @@ calls appear as one logical child, not fifty entries:
 {
   "job_id": "job-123",
   "status": {
-    "schema_version": 1,
+    "schema_version": 2,
     "state": "running",
     "root": {
       "id": "task-1",
@@ -360,7 +338,6 @@ calls appear as one logical child, not fifty entries:
       "state": "running",
       "elapsed_seconds": 50.5,
       "progress": {
-        "mode": "children",
         "completed": 1,
         "total": 2,
         "remaining": 1
@@ -380,7 +357,6 @@ calls appear as one logical child, not fifty entries:
           "state": "succeeded",
           "elapsed_seconds": 0.1,
           "progress": {
-            "mode": "manual",
             "completed": 0,
             "total": null,
             "remaining": null
@@ -401,7 +377,6 @@ calls appear as one logical child, not fifty entries:
           "state": "running",
           "elapsed_seconds": 50.4,
           "progress": {
-            "mode": "manual",
             "completed": 0,
             "total": null,
             "remaining": null
@@ -421,7 +396,6 @@ calls appear as one logical child, not fifty entries:
               "state": "running",
               "elapsed_seconds": 50.4,
               "progress": {
-                "mode": "manual",
                 "completed": 0,
                 "total": null,
                 "remaining": null
@@ -456,19 +430,20 @@ calls appear as one logical child, not fifty entries:
 - `job_id` belongs to the application's envelope, not the snapshot. Node IDs are
   opaque and stable across polls within that session; they are not globally
   unique job identifiers.
-- `schema_version` versions the snapshot representation independently of the
-  application endpoint. Use strings for states and modes, JSON numbers for
+- `schema_version` is 2 for child-only progress and versions the snapshot
+  representation independently of the application endpoint. Use strings for
+  states, JSON numbers for
   counts/durations, `null` for unknown/not-applicable values, and arrays for
   children. Do not expose model instances, exceptions, or enum objects directly.
 - `state` at session level tells the client when to stop polling: `succeeded`,
   `failed`, and `cancelled` are terminal. Both `pending` and `running` are
   nonterminal; a snapshot can have `"root": null` before a root scope starts.
 - `progress.remaining` is `total - completed` when a total is known, otherwise
-  `null`. In child mode it means children not yet successfully completed,
+  `null`. It means children not yet successfully completed,
   including failed/cancelled children; consult `child_counts` to distinguish
   unsuccessful work from work still active.
-- A successful manual-progress node may have zero reported units and an unknown
-  total, as service A does above. State and reported work are separate facts.
+- A successful node may have zero completed children and an unknown total, as
+  service A does above. State and reported work are separate facts.
 - `child_counts` describes immediate registered logical children, not all future
   work or all descendants. Its `active` count includes open consolidated groups,
   even between attempts.
@@ -527,7 +502,7 @@ For example, the first message for a job that has not started yet could be:
   "job_id": "job-123",
   "sequence": 1,
   "status": {
-    "schema_version": 1,
+    "schema_version": 2,
     "state": "pending",
     "root": null
   }
@@ -616,8 +591,8 @@ the final snapshot to be skipped.
 ## Rich renderer
 
 - Add Rich with `uv add rich`; do not edit the lockfile manually.
-- Build a Rich tree from snapshots. Display state, name, elapsed time, labeled
-  manual work or child progress, child-state counts, attempts, and latest
+- Build a Rich tree from snapshots. Display state, name, elapsed time, child
+  progress, child-state counts, attempts, and latest
   message. Distinguish a running waiter from its latest completed check's
   outcome; returned values are not interpreted. Show errors for failed nodes
   and aggregate failure counts for consolidated checks.
@@ -649,8 +624,8 @@ the final snapshot to be skipped.
 2. Implement explicit session execution, ContextVar-backed scopes, async
    decorators, context-local helpers, and no-op instrumentation. Share lifecycle
    and validation logic between the decorator and context-manager APIs.
-3. Implement manual/child progress modes and waiter consolidation, with bounded
-   attempt detail and separate timing/outcome fields.
+3. Implement child progress and waiter consolidation, with bounded attempt
+   detail and separate timing/outcome fields.
 4. Implement the async Rich renderer and add its approved dependency.
 5. Add focused tests for the core, native asyncio integration, and renderer.
 6. Document the API and limitations in `README.md`; add a runnable example under
@@ -687,11 +662,10 @@ Core and integration cases:
 - No-op decorators, scopes, and context-local updates work without configuration.
 - Deterministic elapsed times are inclusive, do not sum overlapping durations,
   and stop changing after completion.
-- Known/unknown/zero totals, revised totals, invalid increments, closed handles,
-  and detached immutable snapshots follow the defined contract.
+- Known/unknown/zero totals, revised totals, invalid totals, closed handles, and
+  detached immutable snapshots follow the defined contract.
 - Child progress counts successful direct logical children once, excluding
   grandchildren, failed/cancelled children, and repeated polling attempts.
-  Manual progress remains explicit; mixed-mode updates are rejected.
 - Parent exit with active registered descendants and stale inherited context
   produce explicit lifecycle errors without masking an existing exception.
 - TaskGroup failure preserves the original exception group, and cancelled

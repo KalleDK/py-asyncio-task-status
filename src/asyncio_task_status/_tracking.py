@@ -16,7 +16,6 @@ from weakref import ReferenceType, ref
 from ._models import (
     AttemptSummary,
     ChildCounts,
-    ProgressMode,
     ProgressSnapshot,
     SessionSnapshot,
     TaskSnapshot,
@@ -65,30 +64,24 @@ def _description(error: BaseException | None) -> str | None:
         return type(error).__name__
 
 
-def _validate_options(name: object, total: int | None, progress: object, waiter: object) -> ProgressMode:
+def _validate_options(name: object, total: int | None, waiter: object) -> None:
     if not isinstance(name, str):
         raise TypeError("name must be a string")
     if not name.strip():
         raise ValueError("name must not be empty")
     _total(total)
-    try:
-        progress_mode = ProgressMode(progress)
-    except TypeError, ValueError:
-        raise ValueError("progress must be 'manual' or 'children'")
     if not isinstance(waiter, bool):
         raise TypeError("waiter must be a boolean")
-    return progress_mode
 
 
 @dataclass(frozen=True)
 class _Options:
     name: str
     total: int | None
-    progress: ProgressMode
     waiter: bool
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "progress", _validate_options(self.name, self.total, self.progress, self.waiter))
+        _validate_options(self.name, self.total, self.waiter)
 
 
 type _GroupKey = tuple[object, ReferenceType[asyncio.Task[object]]]
@@ -103,7 +96,6 @@ class _Node:
     total: int | None
     state: TaskState = TaskState.RUNNING
     ended: float | None = None
-    completed: int = 0
     manual_attempts: int = 0
     message: str | None = None
     error: str | None = None
@@ -119,20 +111,22 @@ class _Node:
     last_duration: timedelta | None = None
     attempt_started: float = 0.0
 
-    def completed_work(self) -> int:
-        if self.options.progress == "children":
-            return sum(child.state == TaskState.SUCCEEDED for child in self.children)
-        return self.completed
+    def completed_children(self) -> int:
+        return sum(child.state == TaskState.SUCCEEDED for child in self.children)
 
     def has_active_descendants(self) -> bool:
         return any(child.active or child.has_active_descendants() for child in self.children)
 
-    def finalize_groups(self, now: float) -> None:
+    def finalize_groups(self, now: float, outcome: TaskState, description: str | None) -> None:
         for child in self.children:
             if child.grouped and not child.active and not child.has_active_descendants():
                 assert child.latest_state is not None
-                child.state = child.latest_state
-                child.error = child.latest_error
+                if outcome == TaskState.CANCELLED:
+                    child.state = outcome
+                    child.error = description
+                else:
+                    child.state = child.latest_state
+                    child.error = child.latest_error
                 child.ended = now
 
     def snapshot(self, now: float) -> TaskSnapshot:
@@ -140,7 +134,7 @@ class _Node:
         succeeded = sum(child.state == TaskState.SUCCEEDED for child in children)
         failed = sum(child.state == TaskState.FAILED for child in children)
         cancelled = sum(child.state == TaskState.CANCELLED for child in children)
-        completed = self.completed_work()
+        completed = self.completed_children()
         summary = None
         if self.grouped:
             summary = AttemptSummary(
@@ -160,7 +154,6 @@ class _Node:
             state=self.state,
             elapsed_seconds=timedelta(seconds=(self.ended if self.ended is not None else now) - self.started),
             progress=ProgressSnapshot(
-                mode=self.options.progress,
                 completed=completed,
                 total=self.total,
                 remaining=None if self.total is None else self.total - completed,
@@ -202,26 +195,13 @@ class TaskStatus:
         self._check_open()
         self._node.message = message
 
-    def advance(self, amount: int = 1) -> None:
-        _nonnegative(amount, "amount")
-        if amount == 0:
-            raise ValueError("amount must be positive")
-        self._check_open()
-        node = self._node
-        if node.options.progress != "manual":
-            raise TrackingError("advance() is only available for manual progress")
-        completed = node.completed + amount
-        if node.total is not None and completed > node.total:
-            raise ValueError("completed work would exceed total")
-        node.completed = completed
-
     def set_total(self, total: int | None) -> None:
         _total(total)
         self._check_open()
         node = self._node
-        minimum = len(node.children) if node.options.progress == "children" else node.completed
+        minimum = len(node.children)
         if total is not None and total < minimum:
-            raise ValueError("total cannot be below completed work or registered children")
+            raise ValueError("total cannot be below the number of registered children")
         node.total = total
 
     def record_attempt(self, *, message: str | None = None) -> None:
@@ -305,7 +285,6 @@ class StatusTracker:
                         raise TrackingError("A consolidated attempt still has active invocations")
                     existing.children.clear()
                     existing.groups.clear()
-                    existing.completed = 0
                     existing.total = options.total
                     existing.manual_attempts = 0
                     existing.message = None
@@ -313,11 +292,7 @@ class StatusTracker:
                     existing.attempts += 1
                     existing.attempt_started = self._clock()
                     return existing
-            if (
-                parent_node.options.progress == "children"
-                and parent_node.total is not None
-                and len(parent_node.children) >= parent_node.total
-            ):
+            if parent_node.total is not None and len(parent_node.children) >= parent_node.total:
                 raise ValueError("Registering this child would exceed the parent's total")
         elif self._root is not None:
             raise TrackingError("The session needs one enclosing root, not multiple top-level scopes")
@@ -371,10 +346,10 @@ class _Scope:
                 now = status._tracker._clock()
                 if error is None and node.has_active_descendants():
                     error = TrackingError("Await all child tasks before leaving their parent scope")
-                node.finalize_groups(now)
-                node.active = False
                 outcome = _outcome(error)
                 description = _description(error)
+                node.finalize_groups(now, outcome, description)
+                node.active = False
                 if node.grouped:
                     node.latest_state = outcome
                     node.latest_error = description
@@ -382,7 +357,11 @@ class _Scope:
                     node.last_duration = timedelta(seconds=now - node.attempt_started)
                     node.cumulative += node.last_duration
                     if node.parent is not None and node.parent.state.terminal:
-                        node.state, node.error, node.ended = outcome, description, now
+                        if node.parent.state == TaskState.CANCELLED:
+                            node.state, node.error = node.parent.state, node.parent.error
+                        else:
+                            node.state, node.error = outcome, description
+                        node.ended = now
                 else:
                     node.state, node.error, node.ended = outcome, description, now
         finally:
@@ -393,16 +372,14 @@ class _Scope:
         return False
 
 
-def task(
-    name: str, *, total: int | None = None, progress: ProgressMode = ProgressMode.MANUAL, waiter: bool = False
-) -> _Scope:
-    return _Scope(_Options(name, total, progress, waiter))
+def task(name: str, *, total: int | None = None, waiter: bool = False) -> _Scope:
+    return _Scope(_Options(name, total, waiter))
 
 
 def asyncstatus[**P, R](
-    name: str, *, total: int | None = None, progress: ProgressMode = ProgressMode.MANUAL, waiter: bool = False
+    name: str, *, total: int | None = None, waiter: bool = False
 ) -> Callable[[Callable[P, Coroutine[object, object, R]]], Callable[P, Coroutine[object, object, R]]]:
-    options = _Options(name, total, progress, waiter)
+    options = _Options(name, total, waiter)
 
     def decorate(function: Callable[P, Coroutine[object, object, R]]) -> Callable[P, Coroutine[object, object, R]]:
         operation = object()
@@ -424,15 +401,11 @@ def get_status() -> TaskStatus:
             context.status._check_open()
             return context.status
         raise TrackingError("Updates require an active task scope inside the session")
-    return TaskStatus(_Node("", None, _Options("Untracked", None, ProgressMode.MANUAL, False), 0.0, None), None)
+    return TaskStatus(_Node("", None, _Options("Untracked", None, False), 0.0, None), None)
 
 
 def update(*, message: str | None) -> None:
     get_status().update(message=message)
-
-
-def advance(amount: int = 1) -> None:
-    get_status().advance(amount)
 
 
 def set_total(total: int | None) -> None:
