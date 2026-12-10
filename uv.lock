@@ -40,7 +40,7 @@ provides-extras = ["rich"]
 [package.metadata.requires-dev]
 stubs = []
 test = [
-    { name = "pytest", specifier = ">=9.1.1" },
+    { name = "pytest", specifier = ">=9.2.0" },
     { name = "rich", specifier = ">=15.0.0" },
 ]
 

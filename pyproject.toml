@@ -30,7 +30,7 @@ rich = [
 
 [dependency-groups]
 test = [
-    "pytest>=9.1.1",
+    "pytest>=9.2.0",
     "rich>=15.0.0",
 ]
 stubs = []
