@@ -49,6 +49,57 @@ def test_native_taskgroups_and_context_local_updates() -> None:
     assert len({node.id, *(child.id for child in node.children)}) == 3
 
 
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("ignore_children", [False, True])
+def test_ignore_children_only_hides_descendants_in_snapshots(nested: bool, ignore_children: bool) -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("operation", total=3, ignore_children=ignore_children)
+    async def operation() -> int:
+        with ts.task("successful"), ts.task("grandchild"):
+            ts.update(message="grandchild")
+            node = root(tracker)
+            if nested:
+                node = node.children[0]
+            assert node.child_counts == ts.ChildCounts(total=1, succeeded=0, failed=0, cancelled=0, active=1)
+            assert node.children == () if ignore_children else len(node.children[0].children) == 1
+        with pytest.raises(ValueError, match="failure"), ts.task("failed"):
+            raise ValueError("failure")
+        with pytest.raises(asyncio.CancelledError), ts.task("cancelled"):
+            raise asyncio.CancelledError
+        ts.update(message="done")
+        return 42
+
+    @ts.asyncstatus("root", total=1)
+    async def work() -> int:
+        return await operation()
+
+    assert asyncio.run(tracker.run(work() if nested else operation())) == 42
+    snapshot = tracker.snapshot()
+    node = root(tracker)
+    if nested:
+        assert len(node.children) == 1
+        node = node.children[0]
+    assert node.name == "operation"
+    assert node.state == ts.TaskState.SUCCEEDED
+    assert node.message == "done"
+    assert node.progress == ts.ProgressSnapshot(completed=1, total=3, remaining=2)
+    assert node.child_counts == ts.ChildCounts(total=3, succeeded=1, failed=1, cancelled=1, active=0)
+    if ignore_children:
+        assert node.children == ()
+        assert "grandchild" not in snapshot.model_dump_json()
+    else:
+        assert [child.name for child in node.children] == ["successful", "failed", "cancelled"]
+        assert node.children[0].children[0].message == "grandchild"
+    assert ts.SessionSnapshot.model_validate_json(snapshot.model_dump_json()) == snapshot
+
+
+@pytest.mark.parametrize("ignore_children", [None, 0, 1, "true"])
+def test_ignore_children_requires_boolean(ignore_children: bool) -> None:
+    with pytest.raises(TypeError, match="ignore_children must be a boolean"):
+        ts.asyncstatus("operation", ignore_children=ignore_children)
+
+
 def test_decorator_preserves_call_contract_and_noop_usage() -> None:
     async def original(value: int, *, extra: int = 2) -> int:
         """Original metadata."""
@@ -314,7 +365,8 @@ def test_taskgroup_preserves_failure_group_and_cancels_siblings() -> None:
 
 
 @pytest.mark.parametrize("fail_parent", [False, True])
-def test_active_children_diagnostic_preserves_application_failure(fail_parent: bool) -> None:
+@pytest.mark.parametrize("ignore_children", [False, True])
+def test_active_children_diagnostic_preserves_application_failure(fail_parent: bool, ignore_children: bool) -> None:
     tracker = ts.StatusTracker()
 
     async def run() -> None:
@@ -327,7 +379,7 @@ def test_active_children_diagnostic_preserves_application_failure(fail_parent: b
             started.set()
             await asyncio.Event().wait()
 
-        @ts.asyncstatus("root")
+        @ts.asyncstatus("root", ignore_children=ignore_children)
         async def work() -> None:
             nonlocal background
             background = asyncio.create_task(child())

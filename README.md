@@ -92,7 +92,8 @@ tracking. Late children inheriting a closed scope raise `TrackingError`.
   the coroutine's result.
 - `async with StatusTracker() as tracker` activates tracking in the current task
   for the duration of the block and restores the previous context on exit.
-- `asyncstatus(name, *, total=None, waiter=False)` decorates async operations.
+- `asyncstatus(name, *, total=None, waiter=False, ignore_children=False)`
+  decorates async operations.
 - `task(name, *, total=None, waiter=False)` creates a synchronous inline scope
   and returns a `TaskStatus` handle.
 - `get_status()` returns the innermost active handle or a no-op handle outside
@@ -155,6 +156,21 @@ Nested children are tuples; subsequent progress updates do not change earlier
 snapshots. Duration fields are `datetime.timedelta` values in Python. JSON
 snapshots encode durations as nonnegative finite seconds. Public models use
 strict field validation and reject nonfinite durations.
+
+Use `@ts.asyncstatus("Operation", ignore_children=True)` to keep that task in
+snapshots but omit its entire descendant subtree (`children` is empty).
+Progress and child-state counts still include its tracked direct children,
+and child validation, errors, and lifecycle rules are unchanged. The default,
+`ignore_children=False`, includes children as usual.
+
+Run the [visible versus hidden children example](examples/ignore_children.py)
+to compare two transfers doing identical work. Both report three completed
+children, but only the detailed transfer exposes chunk and byte-send tasks:
+
+```sh
+uv run examples/ignore_children.py
+uv run examples/ignore_children.py --json
+```
 
 ```python
 snapshot = tracker.snapshot()

@@ -77,7 +77,7 @@ def _validate_node_total(total: int | None, node: _Node) -> None:
         raise ValueError("total cannot be below the number of registered children")
 
 
-def _validate_options(name: object, total: int | None, waiter: object) -> None:
+def _validate_options(name: object, total: int | None, waiter: object, ignore_children: object) -> None:
     if not isinstance(name, str):
         raise TypeError("name must be a string")
     if not name.strip():
@@ -85,6 +85,8 @@ def _validate_options(name: object, total: int | None, waiter: object) -> None:
     _total(total)
     if not isinstance(waiter, bool):
         raise TypeError("waiter must be a boolean")
+    if not isinstance(ignore_children, bool):
+        raise TypeError("ignore_children must be a boolean")
 
 
 @dataclass(frozen=True)
@@ -92,9 +94,10 @@ class _Options:
     name: str
     total: int | None
     waiter: bool
+    ignore_children: bool = False
 
     def __post_init__(self) -> None:
-        _validate_options(self.name, self.total, self.waiter)
+        _validate_options(self.name, self.total, self.waiter, self.ignore_children)
 
 
 type _GroupKey = tuple[object, ReferenceType[asyncio.Task[object]]]
@@ -143,10 +146,10 @@ class _Node:
                 child.ended = now
 
     def snapshot(self, now: float) -> TaskSnapshot:
-        children = tuple(child.snapshot(now) for child in self.children)
-        succeeded = sum(child.state == TaskState.SUCCEEDED for child in children)
-        failed = sum(child.state == TaskState.FAILED for child in children)
-        cancelled = sum(child.state == TaskState.CANCELLED for child in children)
+        children = () if self.options.ignore_children else tuple(child.snapshot(now) for child in self.children)
+        succeeded = sum(child.state == TaskState.SUCCEEDED for child in self.children)
+        failed = sum(child.state == TaskState.FAILED for child in self.children)
+        cancelled = sum(child.state == TaskState.CANCELLED for child in self.children)
         completed = self.completed_children()
         summary = None
         if self.grouped:
@@ -176,11 +179,11 @@ class _Node:
             message=self.message,
             error=self.error,
             child_counts=ChildCounts(
-                total=len(children),
+                total=len(self.children),
                 succeeded=succeeded,
                 failed=failed,
                 cancelled=cancelled,
-                active=len(children) - succeeded - failed - cancelled,
+                active=len(self.children) - succeeded - failed - cancelled,
             ),
             children=children,
         )
@@ -406,9 +409,9 @@ def task(name: str, *, total: int | None = None, waiter: bool = False) -> _Scope
 
 
 def asyncstatus[**P, R](
-    name: str, *, total: int | None = None, waiter: bool = False
+    name: str, *, total: int | None = None, waiter: bool = False, ignore_children: bool = False
 ) -> Callable[[Callable[P, Coroutine[object, object, R]]], Callable[P, Coroutine[object, object, R]]]:
-    options = _Options(name, total, waiter)
+    options = _Options(name, total, waiter, ignore_children)
 
     def decorate(function: Callable[P, Coroutine[object, object, R]]) -> Callable[P, Coroutine[object, object, R]]:
         operation = object()
