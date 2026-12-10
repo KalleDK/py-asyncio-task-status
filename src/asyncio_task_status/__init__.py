@@ -19,7 +19,7 @@ from ._tracking import (
     update,
 )
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 __all__ = [
     "AttemptSummary",
