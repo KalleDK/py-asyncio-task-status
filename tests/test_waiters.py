@@ -126,7 +126,7 @@ def test_cancelled_waiter_reports_cancelled_group_and_latest_attempt(stage: str)
             ready.set()
             await asyncio.Event().wait()
 
-        async with TerminalRenderer(tracker, file=output):
+        async with TerminalRenderer(tracker, output=output):
             job = asyncio.create_task(tracker.run(wait()))
             await ready.wait()
             job.cancel("stop waiting")

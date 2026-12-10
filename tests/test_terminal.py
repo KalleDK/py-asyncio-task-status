@@ -22,7 +22,7 @@ def test_redirected_output_is_one_literal_final_tree() -> None:
         ts.record_attempt()
 
     async def run() -> None:
-        async with TerminalRenderer(tracker, file=output):
+        async with TerminalRenderer(tracker, output=output):
             await tracker.run(work())
             assert output.getvalue() == ""
 
@@ -36,11 +36,10 @@ def test_redirected_output_is_one_literal_final_tree() -> None:
     assert "\x1b" not in rendered
 
 
-def test_interactive_renderer_cleans_up_refresh_task(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_interactive_renderer_cleans_up_refresh_task() -> None:
     output = StringIO()
     tracker = ts.StatusTracker()
-    renderer = TerminalRenderer(tracker, file=output)
-    monkeypatch.setattr(renderer, "_console", Console(file=output, force_terminal=True, width=200))
+    renderer = TerminalRenderer(tracker, output=Console(file=output, force_terminal=True, width=200))
 
     @ts.asyncstatus("job")
     async def work() -> None:
@@ -55,6 +54,28 @@ def test_interactive_renderer_cleans_up_refresh_task(monkeypatch: pytest.MonkeyP
     assert "Session: succeeded" in output.getvalue()
 
 
+def test_supplied_console_is_used_without_reconfiguration() -> None:
+    output = StringIO()
+    console = Console(file=output, width=200, record=True)
+
+    async def run() -> None:
+        async with TerminalRenderer(ts.StatusTracker(), output=console):
+            pass
+
+    asyncio.run(run())
+    assert "Session: pending" in output.getvalue()
+    assert "Session: pending" in console.export_text()
+
+
+def test_default_output_uses_stdout(capsys: pytest.CaptureFixture[str]) -> None:
+    async def run() -> None:
+        async with TerminalRenderer(ts.StatusTracker(), output=None):
+            pass
+
+    asyncio.run(run())
+    assert "Session: pending" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_renderer_preserves_application_failure_and_final_state(cancelled: bool) -> None:
     tracker = ts.StatusTracker()
@@ -67,7 +88,7 @@ def test_renderer_preserves_application_failure_and_final_state(cancelled: bool)
 
     async def run() -> None:
         with pytest.raises(type(failure)) as raised:
-            async with TerminalRenderer(tracker, file=output):
+            async with TerminalRenderer(tracker, output=output):
                 await tracker.run(work())
         assert raised.value is failure
 
@@ -84,11 +105,11 @@ def test_rendering_failure_is_not_silenced_or_allowed_to_replace_application_err
 
     async def run() -> None:
         with pytest.raises(OSError, match="broken output"):
-            async with TerminalRenderer(ts.StatusTracker(), file=BrokenOutput()):
+            async with TerminalRenderer(ts.StatusTracker(), output=BrokenOutput()):
                 pass
         failure = ValueError("original")
         with pytest.raises(ValueError) as raised:
-            async with TerminalRenderer(ts.StatusTracker(), file=BrokenOutput()):
+            async with TerminalRenderer(ts.StatusTracker(), output=BrokenOutput()):
                 raise failure
         assert raised.value is failure
 
@@ -100,7 +121,7 @@ def test_background_failure_is_reported_before_context_exit(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def run() -> None:
-        renderer = TerminalRenderer(ts.StatusTracker(), file=StringIO())
+        renderer = TerminalRenderer(ts.StatusTracker(), output=StringIO())
         monkeypatch.setattr(renderer, "_console", Console(file=StringIO(), force_terminal=True))
         gate = asyncio.Event()
         finished = asyncio.Event()
@@ -141,7 +162,7 @@ def test_real_cancellation_cleans_up_live_renderer(monkeypatch: pytest.MonkeyPat
     async def run() -> None:
         tracker = ts.StatusTracker()
         output = StringIO()
-        renderer = TerminalRenderer(tracker, file=output)
+        renderer = TerminalRenderer(tracker, output=output)
         monkeypatch.setattr(renderer, "_console", Console(file=output, force_terminal=True))
         started = asyncio.Event()
 

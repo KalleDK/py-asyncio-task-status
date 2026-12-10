@@ -86,11 +86,15 @@ class TerminalRenderer:
         self,
         tracker: StatusTracker,
         *,
-        file: TextIO | None = None,
+        output: Console | TextIO | None = None,
         refresh_interval: timedelta = timedelta(seconds=0.1),
     ) -> None:
         self._tracker = tracker
-        self._console = Console(file=file if file is not None else sys.stdout, markup=False, highlight=False)
+        self._console = (
+            output
+            if isinstance(output, Console)
+            else Console(file=output if output is not None else sys.stdout, markup=False, highlight=False)
+        )
         self._interval = _validate_interval(refresh_interval)
         self._live: Live | None = None
         self._worker: asyncio.Task[None] | None = None

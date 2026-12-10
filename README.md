@@ -88,7 +88,7 @@ tracking. Late children inheriting a closed scope raise `TrackingError`.
   refer to their original scope and are closed when that scope exits.
 - `StatusTracker.snapshot()` returns a detached `SessionSnapshot`.
 - `SessionSnapshot.to_dict()` returns JSON-compatible primitives.
-- `TerminalRenderer(tracker, *, file=None,
+- `TerminalRenderer(tracker, *, output=None,
   refresh_interval=timedelta(seconds=0.1))` attaches an async terminal view
   without running or owning application tasks.
 
@@ -232,11 +232,14 @@ development and apply appropriate authorization and browser-origin checks.
 
 ## Terminal rendering
 
-`TerminalRenderer(tracker, file=None, refresh_interval=timedelta(seconds=0.1))`
+`TerminalRenderer(tracker, *, output=None, refresh_interval=timedelta(seconds=0.1))`
 is an async context manager; `refresh_interval` must be a positive
 `datetime.timedelta`. It uses Rich Live on an interactive terminal and emits one
 final tree when output is redirected. Task names and messages are literal text,
 not markup. States are labeled in text, not just color.
+
+`output` accepts a Rich `Console`, a text stream, or `None` for standard output.
+A supplied console is used as-is, preserving its configuration.
 
 The renderer owns only its refresh task. It reports refresh failures immediately
 through logging and raises them on exit if no application exception is already
