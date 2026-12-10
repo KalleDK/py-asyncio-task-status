@@ -26,6 +26,10 @@ def _label(node: TaskSnapshot) -> Text:
     label = Text(f"{node.state.icon} ", style=_styles[node.state])
 
     label.append(node.name, style="")
+
+    if node.message is not None:
+        label.append(f" | {node.message}", style="")
+
     label.append(f" ({node.elapsed_seconds.total_seconds():.2f}s)", style="dim")
     progress = node.progress
 
@@ -53,8 +57,7 @@ def _label(node: TaskSnapshot) -> Text:
         label.append(f", {summary.cumulative_seconds.total_seconds():.2f}s in checks", style="")
         if summary.latest_error is not None:
             label.append(f" | last error: {summary.latest_error}", style="red")
-    if node.message is not None:
-        label.append(f" | {node.message}", style="")
+
     if node.error is not None:
         label.append(f" | {node.error}", style="red")
     return label
