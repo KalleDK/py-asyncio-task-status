@@ -39,10 +39,10 @@ class TaskState(StrEnum):
         return obj
 
     PENDING = "pending", "⏳"
-    RUNNING = "running", "🏃"
+    RUNNING = "running", "⚙️"
     SUCCEEDED = "succeeded", "✅"
     FAILED = "failed", "❌"
-    CANCELLED = "cancelled", "🚫"
+    CANCELLED = "cancelled", "⏹️"
 
     @property
     def terminal(self) -> bool:
