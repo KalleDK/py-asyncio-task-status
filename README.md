@@ -81,7 +81,7 @@ tracking. Late children inheriting a closed scope raise `TrackingError`.
   and returns a `TaskStatus` handle.
 - `get_status()` returns the innermost active handle or a no-op handle outside
   a session. It does not start a session.
-- `update(message=...)`, `set_total(total)`, and
+- `update(message=..., total=...)`, `set_total(total)`, and
   `record_attempt(*, message=None)` update the innermost active scope.
 - `TaskStatus.update(...)`, `TaskStatus.set_total(...)`, and
   `TaskStatus.record_attempt(...)` update a specific scope. Retained handles
@@ -102,9 +102,11 @@ are reusable.
 - Progress counts each successful direct logical child once. Grandchildren and
   repeated polling attempts do not count again. Failed/cancelled children are
   separate counts, not successful work.
-- Use `ts.set_total(total)` to set or revise the expected child count. Totals may
-  be unknown (`None`) or zero. A known total cannot be below the number of
-  registered children, and registration cannot exceed it.
+- Use `ts.set_total(total)` or `ts.update(message=..., total=...)` to set or
+  revise the expected child count. Totals may be unknown (`None`) or zero. A
+  known total cannot be below the number of registered children, and
+  registration cannot exceed it. Omitting `total` from `update` leaves it
+  unchanged.
 - `ts.update(message=...)` replaces the latest message. `ts.get_status()` returns
   a handle with the same `update`, `set_total`, and `record_attempt` methods.
   Handles close when their invocation exits.

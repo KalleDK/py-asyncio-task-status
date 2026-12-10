@@ -41,6 +41,13 @@ def _total(value: int | None) -> None:
         _nonnegative(value, "total")
 
 
+class _Unset:
+    pass
+
+
+_UNSET = _Unset()
+
+
 def _message(value: object) -> None:
     if value is not None and not isinstance(value, str):
         raise TypeError("message must be a string or None")
@@ -62,6 +69,12 @@ def _description(error: BaseException | None) -> str | None:
     except BaseException:
         _logger.exception("Could not format the task exception; preserving the original exception")
         return type(error).__name__
+
+
+def _validate_node_total(total: int | None, node: _Node) -> None:
+    _total(total)
+    if total is not None and total < len(node.children):
+        raise ValueError("total cannot be below the number of registered children")
 
 
 def _validate_options(name: object, total: int | None, waiter: object) -> None:
@@ -190,18 +203,19 @@ class TaskStatus:
         if self._tracker._state != TaskState.RUNNING or self._node.state != TaskState.RUNNING:
             raise TrackingError("The tracking session or task has already closed")
 
-    def update(self, *, message: str | None) -> None:
+    def update(self, *, message: str | None, total: int | None | _Unset = _UNSET) -> None:
         _message(message)
+        if not isinstance(total, _Unset):
+            _validate_node_total(total, self._node)
         self._check_open()
         self._node.message = message
+        if not isinstance(total, _Unset):
+            self._node.total = total
 
     def set_total(self, total: int | None) -> None:
-        _total(total)
-        self._check_open()
         node = self._node
-        minimum = len(node.children)
-        if total is not None and total < minimum:
-            raise ValueError("total cannot be below the number of registered children")
+        _validate_node_total(total, node)
+        self._check_open()
         node.total = total
 
     def record_attempt(self, *, message: str | None = None) -> None:
@@ -404,8 +418,8 @@ def get_status() -> TaskStatus:
     return TaskStatus(_Node("", None, _Options("Untracked", None, False), 0.0, None), None)
 
 
-def update(*, message: str | None) -> None:
-    get_status().update(message=message)
+def update(*, message: str | None, total: int | None | _Unset = _UNSET) -> None:
+    get_status().update(message=message, total=total)
 
 
 def set_total(total: int | None) -> None:

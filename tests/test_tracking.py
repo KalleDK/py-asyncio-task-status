@@ -139,6 +139,28 @@ def test_child_progress_validation_and_detached_pydantic_snapshots() -> None:
     assert tracker.snapshot().root is not None
 
 
+def test_update_can_set_total_or_leave_it_unchanged() -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("root")
+    async def work() -> None:
+        ts.update(message="planning", total=2)
+        ts.update(message="working")
+        assert root(tracker).progress.total == 2
+        assert root(tracker).message == "working"
+
+        with ts.task("child"):
+            pass
+        with pytest.raises(ValueError, match="registered"):
+            ts.update(message="invalid", total=0)
+        assert root(tracker).message == "working"
+
+        ts.get_status().update(message="unknown", total=None)
+        assert root(tracker).progress.total is None
+
+    asyncio.run(tracker.run(work()))
+
+
 def test_progress_counts_logical_direct_successes_only() -> None:
     tracker = ts.StatusTracker()
 
