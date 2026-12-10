@@ -19,6 +19,7 @@ innermost scope without passing tracking objects through your application:
 import asyncio
 
 import asyncio_task_status as ts
+from asyncio_task_status.renderer.terminal import TerminalRenderer
 
 
 @ts.asyncstatus("Check readiness")
@@ -52,7 +53,7 @@ async def provision_servers(clients):
 async def main(clients):
     tracker = ts.StatusTracker()
     background = asyncio.create_task(tracker.run(provision_servers(clients)))
-    async with ts.TerminalRenderer(tracker):
+    async with TerminalRenderer(tracker):
         await background
     return tracker.snapshot()
 ```
@@ -62,6 +63,19 @@ session. `StatusTracker()` creates a session without activating it;
 `tracker.run(coroutine)` installs its context inside the task awaiting it.
 `get_status()` retrieves the current invocation's handle and never starts a
 session. `run()` returns the coroutine's result and propagates its exceptions.
+
+For work awaited directly, the tracker can instead be used as an async context
+manager:
+
+```python
+tracker = ts.StatusTracker()
+async with TerminalRenderer(tracker), tracker:
+    await provision_servers(clients)
+```
+
+The tracker exits before the renderer, so the final display includes the
+terminal session state. Like `run()`, the context manager requires one enclosing
+instrumented root and propagates exceptions and cancellation.
 
 Context is inherited when asyncio tasks are created, so parallel scopes attach
 to the correct parent. Keep a parent scope open until its spawned children have
@@ -76,6 +90,8 @@ tracking. Late children inheriting a closed scope raise `TrackingError`.
 - `StatusTracker.run(coroutine)` activates tracking inside the task awaiting the
   coroutine, restores the caller's context on exit, and returns or propagates
   the coroutine's result.
+- `async with StatusTracker() as tracker` activates tracking in the current task
+  for the duration of the block and restores the previous context on exit.
 - `asyncstatus(name, *, total=None, waiter=False)` decorates async operations.
 - `task(name, *, total=None, waiter=False)` creates a synchronous inline scope
   and returns a `TaskStatus` handle.
@@ -255,7 +271,11 @@ Run the complete nested TaskGroup/polling example:
 ```sh
 uv run examples/provision.py
 uv run examples/provision.py --json
+uv run examples/provision_new.py
 ```
+
+The provisioning examples intentionally fail one server to demonstrate
+failure reporting and propagate the resulting exception.
 
 - Each tracker and inline scope instance is single-use; decorated functions are
   reusable. A session requires one enclosing instrumented root operation.

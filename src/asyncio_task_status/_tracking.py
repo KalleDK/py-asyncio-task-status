@@ -10,7 +10,7 @@ from functools import wraps
 from threading import get_ident
 from time import monotonic
 from types import TracebackType
-from typing import Literal
+from typing import Literal, Self
 from weakref import ReferenceType, ref
 
 from ._models import (
@@ -245,6 +245,7 @@ class StatusTracker:
         self._clock: Callable[[], float] = monotonic
         self._thread: int | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._token: Token[_Context | None] | None = None
 
     def _check_access(self) -> None:
         if self._thread is not None and self._thread != get_ident():
@@ -256,24 +257,38 @@ class StatusTracker:
         if self._state != TaskState.PENDING:
             coroutine.close()
             raise TrackingError("Tracking sessions are single-use")
+        async with self:
+            return await coroutine
+
+    async def __aenter__(self) -> Self:
+        if self._state != TaskState.PENDING:
+            raise TrackingError("Tracking sessions are single-use")
         self._thread = get_ident()
         self._loop = asyncio.get_running_loop()
         self._state = TaskState.RUNNING
-        token = _current.set(_Context(self, None))
+        self._token = _current.set(_Context(self, None))
+        return self
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> Literal[False]:
+        assert self._token is not None
         try:
-            result = await coroutine
-            if self._root is None:
-                raise TrackingError("The session needs one enclosing instrumented root scope")
-            if self._root.active or self._root.has_active_descendants():
-                raise TrackingError("The session ended with active task invocations")
+            if exc is not None:
+                self._state = _outcome(exc)
+            else:
+                if self._root is None:
+                    raise TrackingError("The session needs one enclosing instrumented root scope")
+                if self._root.active or self._root.has_active_descendants():
+                    raise TrackingError("The session ended with active task invocations")
+                self._state = TaskState.SUCCEEDED
         except BaseException as error:
             self._state = _outcome(error)
             raise
-        else:
-            self._state = TaskState.SUCCEEDED
-            return result
         finally:
-            _current.reset(token)
+            _current.reset(self._token)
+            self._token = None
+        return False
 
     def snapshot(self) -> SessionSnapshot:
         self._check_access()

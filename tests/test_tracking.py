@@ -3,11 +3,13 @@ import inspect
 import json
 from contextlib import suppress
 from datetime import timedelta
+from io import StringIO
 
 import pytest
 from pydantic import ValidationError
 
 import asyncio_task_status as ts
+from asyncio_task_status.renderer.terminal import TerminalRenderer
 
 
 def root(tracker: ts.StatusTracker) -> ts.TaskSnapshot:
@@ -98,6 +100,81 @@ def test_sessions_and_nested_session_restore_context() -> None:
     assert root(outer).children == ()
     assert root(inner).message == "inner"
     assert root(other).message == "other"
+
+
+def test_context_manager_tracks_work_and_restores_nested_context() -> None:
+    outer, inner = ts.StatusTracker(), ts.StatusTracker()
+    output = StringIO()
+
+    @ts.asyncstatus("inner")
+    async def work() -> None:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(child())
+
+    @ts.asyncstatus("child")
+    async def child() -> None:
+        ts.update(message="done")
+
+    async def run() -> None:
+        async with outer:
+            with ts.task("outer"):
+                handle = ts.get_status()
+                async with TerminalRenderer(inner, output=output), inner as entered:
+                    assert entered is inner
+                    assert inner.snapshot().state == ts.TaskState.RUNNING
+                    await work()
+                assert ts.get_status() is handle
+
+    asyncio.run(run())
+    assert outer.snapshot().state == ts.TaskState.SUCCEEDED
+    assert inner.snapshot().state == ts.TaskState.SUCCEEDED
+    assert root(outer).children == ()
+    assert root(inner).children[0].message == "done"
+    assert "Session: succeeded" in output.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("error", "state"),
+    [(ValueError("failure"), ts.TaskState.FAILED), (asyncio.CancelledError("cancelled"), ts.TaskState.CANCELLED)],
+)
+def test_context_manager_preserves_errors_and_restores_context(error: BaseException, state: ts.TaskState) -> None:
+    tracker = ts.StatusTracker()
+
+    async def run() -> None:
+        with ts.task("outside") as previous:
+            with pytest.raises(type(error)) as raised:
+                async with tracker:
+                    with ts.task("root"):
+                        raise error
+            assert raised.value is error
+            assert ts.get_status() is previous
+
+    asyncio.run(run())
+    assert tracker.snapshot().state == state
+    assert root(tracker).state == state
+
+
+def test_context_manager_requires_root_and_is_single_use() -> None:
+    tracker = ts.StatusTracker()
+    nested = ts.StatusTracker()
+
+    async def run() -> None:
+        with pytest.raises(ts.TrackingError, match="root"):
+            async with tracker:
+                pass
+        assert tracker.snapshot().state == ts.TaskState.FAILED
+        with pytest.raises(ts.TrackingError, match="single-use"):
+            async with tracker:
+                pass
+        async with nested:
+            with pytest.raises(ts.TrackingError, match="single-use"):
+                async with nested:
+                    pass
+            with ts.task("root"):
+                pass
+        assert nested.snapshot().state == ts.TaskState.SUCCEEDED
+
+    asyncio.run(run())
 
 
 def test_child_progress_validation_and_detached_pydantic_snapshots() -> None:
