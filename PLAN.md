@@ -21,6 +21,8 @@ has not enabled tracking.
 - Explicit tracking using contextvars.
 - Structured status snapshots and a built-in Rich terminal renderer.
 - Rich is an approved new production dependency; add it using `uv add rich`.
+- Use Pydantic for public data models and JSON serialization; add it using
+  `uv add pydantic`.
 - Explicit progress mode: manually advanced work units by default, or automatic
   completion counts for direct logical children with `progress="children"`.
 - Do not infer overall percentage, weighted progress, remaining duration, or ETA.
@@ -64,8 +66,10 @@ Public exports, with exact names to use consistently in implementation:
   state and optional root tree, suitable for another application or renderer.
 - `SessionSnapshot.to_dict()`: converts a snapshot to JSON-compatible primitive
   values using the suggested versioned representation below; performs no I/O.
-- `TerminalRenderer(tracker, *, file=None, refresh_interval=0.1)`: async context
-  manager that displays status without running or owning application tasks.
+- `TerminalRenderer(tracker, *, file=None,
+  refresh_interval=timedelta(seconds=0.1))`: async context manager that displays
+  status without running or owning application tasks. The refresh interval must
+  be a positive `timedelta`.
 
 Example:
 
@@ -107,9 +111,7 @@ async def provision_servers(clients):
 
 async def start_provision_all(clients):
     status = ts.StatusTracker()
-    background_task = asyncio.create_task(
-        status.run(provision_servers(clients))
-    )
+    background_task = asyncio.create_task(status.run(provision_servers(clients)))
     return status, background_task
 
 
@@ -301,17 +303,20 @@ inferred from calls to `send()`.
 
 ## Structured snapshots
 
-Use frozen dataclasses, immutable child tuples, and a public string-valued state
-enum. A session snapshot includes its state and optional root; a pending session
-has no root yet. Each task snapshot includes:
+Use frozen Pydantic models, immutable child tuples, and a public string-valued
+state enum. Validate public fields strictly and reject nonfinite durations.
+`to_dict()` delegates to Pydantic's JSON-mode serialization; standard
+`model_dump_json()` and `model_json_schema()` are also available. A session
+snapshot includes its state and optional root; a pending session has no root yet.
+Each task snapshot includes:
 
 - Stable node ID and parent ID, task name, and state.
-- Elapsed seconds, progress mode, completed work, optional total and remaining
-  work.
+- Elapsed duration as `timedelta`, progress mode, completed work, optional total
+  and remaining work.
 - Explicit attempt count, latest message, and optional error description.
 - For consolidated checks: automatic attempt count, failure count, latest
-  attempt outcome, whether an attempt is active, cumulative attempt duration,
-  and last-attempt duration.
+  attempt outcome, whether an attempt is active, cumulative and last-attempt
+  durations as `timedelta`.
 - Immediate-child counts and ordered child snapshots.
 
 Snapshots must be detached values: later tracker updates cannot mutate earlier
@@ -454,7 +459,7 @@ calls appear as one logical child, not fifty entries:
 - `schema_version` versions the snapshot representation independently of the
   application endpoint. Use strings for states and modes, JSON numbers for
   counts/durations, `null` for unknown/not-applicable values, and arrays for
-  children. Do not expose dataclasses, exceptions, or enum objects directly.
+  children. Do not expose model instances, exceptions, or enum objects directly.
 - `state` at session level tells the client when to stop polling: `succeeded`,
   `failed`, and `cancelled` are terminal. Both `pending` and `running` are
   nonterminal; a snapshot can have `"root": null` before a root scope starts.
@@ -478,8 +483,9 @@ calls appear as one logical child, not fifty entries:
   `attempt_summary.latest_error` describes the latest failed attempt, if any;
   earlier failures remain represented by `failure_count`, not an error history.
 - All durations use seconds, are nonnegative finite numbers, and share the
-  snapshot's single monotonic clock reading for active measurements. Do not
-  expose raw monotonic timestamps, which clients cannot interpret as dates.
+  snapshot's single monotonic clock reading for active measurements in the JSON
+  representation; Python snapshot fields use `timedelta`. Do not expose raw
+  monotonic timestamps, which clients cannot interpret as dates.
 - A response is a full snapshot, not an event stream. Clients replace their
   previous state using stable IDs; nodes from superseded attempt subtrees may
   disappear. Polling does not itself create nodes or increment attempt counts.
@@ -548,12 +554,14 @@ async def send_status_updates(websocket, tracker, job_id):
         snapshot = tracker.snapshot().to_dict()
         sequence += 1
         async with asyncio.timeout(5):
-            await websocket.send_json({
-                "type": "status.snapshot",
-                "job_id": job_id,
-                "sequence": sequence,
-                "status": snapshot,
-            })
+            await websocket.send_json(
+                {
+                    "type": "status.snapshot",
+                    "job_id": job_id,
+                    "sequence": sequence,
+                    "status": snapshot,
+                }
+            )
 
         if snapshot["state"] in terminal_states:
             async with asyncio.timeout(5):

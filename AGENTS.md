@@ -11,7 +11,7 @@
 
 ## Quality Checks
 - Run tests: `uv run pytest`
-- Run linter: `uv run ruff check .`
+- Run linter: `uv run ruff check .` and `uv run pyright`
 - Check formatting: `uv run ruff format --check .`
 
 ## Project Structure & Safety

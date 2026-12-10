@@ -1,0 +1,432 @@
+import asyncio
+import inspect
+import json
+from contextlib import suppress
+from datetime import timedelta
+
+import pytest
+from pydantic import ValidationError
+
+import asyncio_task_status as ts
+
+
+def root(tracker: ts.StatusTracker) -> ts.TaskSnapshot:
+    node = tracker.snapshot().root
+    assert node is not None
+    return node
+
+
+def test_native_taskgroups_and_context_local_updates() -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("worker", total=1, progress=ts.ProgressMode.CHILDREN)
+    async def worker(name: str) -> None:
+        ts.update(message=name)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(step(name))
+
+    async def step(name: str) -> None:
+        with ts.task("step"):
+            await asyncio.sleep(0)
+            ts.update(message=f"step-{name}")
+
+    @ts.asyncstatus("root", total=2, progress=ts.ProgressMode.CHILDREN)
+    async def work() -> None:
+        ts.update(message="parent")
+        async with asyncio.TaskGroup() as group:
+            for name in ("a", "b"):
+                group.create_task(worker(name))
+
+    asyncio.run(tracker.run(work()))
+    node = root(tracker)
+    assert node.message == "parent"
+    assert node.progress.completed == 2
+    assert [child.message for child in node.children] == ["a", "b"]
+    assert [child.children[0].message for child in node.children] == ["step-a", "step-b"]
+    assert all(child.parent_id == node.id and child.progress.completed == 1 for child in node.children)
+    assert len({node.id, *(child.id for child in node.children)}) == 3
+
+
+def test_decorator_preserves_call_contract_and_noop_usage() -> None:
+    async def original(value: int, *, extra: int = 2) -> int:
+        """Original metadata."""
+        with ts.task("inline", total=1):
+            ts.advance()
+            ts.update(message="done")
+            ts.record_attempt()
+        return value + extra
+
+    wrapped = ts.asyncstatus("operation")(original)
+    assert wrapped.__name__ == original.__name__
+    assert wrapped.__doc__ == original.__doc__
+    assert inspect.signature(wrapped) == inspect.signature(original)
+    assert asyncio.run(wrapped(3, extra=4)) == 7
+    ts.update(message="unconfigured")
+    ts.set_total(1)
+    ts.advance()
+    ts.record_attempt()
+    with ts.task("untracked", total=0), pytest.raises(ValueError, match="exceed"):
+        ts.advance()
+    with pytest.raises(ValueError, match="empty"):
+        ts.task("")
+
+
+def test_sessions_and_nested_session_restore_context() -> None:
+    outer = ts.StatusTracker()
+    inner = ts.StatusTracker()
+    other = ts.StatusTracker()
+
+    @ts.asyncstatus("independent")
+    async def independent(message: str) -> str:
+        ts.update(message=message)
+        await asyncio.sleep(0)
+        return message
+
+    @ts.asyncstatus("outer")
+    async def work() -> None:
+        handle = ts.get_status()
+        assert await inner.run(independent("inner")) == "inner"
+        assert ts.get_status() is handle
+        ts.update(message="outer")
+
+    async def run() -> None:
+        await asyncio.gather(outer.run(work()), other.run(independent("other")))
+
+    asyncio.run(run())
+    assert root(outer).message == "outer"
+    assert root(outer).children == ()
+    assert root(inner).message == "inner"
+    assert root(other).message == "other"
+
+
+def test_progress_validation_and_detached_pydantic_snapshots() -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("root")
+    async def work() -> None:
+        ts.advance(2)
+        first = tracker.snapshot()
+        ts.set_total(3)
+        ts.advance()
+        ts.record_attempt(message="attempt")
+        assert first.root is not None
+        assert first.root.progress.total is None
+        assert first.root.progress.completed == 2
+        assert root(tracker).progress.remaining == 0
+        with pytest.raises(ValueError, match="exceed"):
+            ts.advance()
+        with pytest.raises(ValueError, match="below"):
+            ts.set_total(2)
+        with pytest.raises(TypeError, match="integer"):
+            ts.set_total(True)
+        with pytest.raises(TypeError, match="integer"):
+            ts.advance(True)
+        for amount in (0, -1):
+            with pytest.raises(ValueError):
+                ts.advance(amount)
+        with pytest.raises(ValidationError, match="frozen"):
+            first.state = ts.TaskState.FAILED
+        assert isinstance(first, ts.SessionSnapshot)
+
+    asyncio.run(tracker.run(work()))
+    snapshot = tracker.snapshot()
+    assert snapshot.root is not None
+    assert snapshot.root.manual_attempts == 1
+    encoded = json.dumps(snapshot.to_dict(), allow_nan=False)
+    assert ts.SessionSnapshot.model_validate_json(encoded) == snapshot
+    assert json.loads(snapshot.model_dump_json()) == snapshot.to_dict()
+    assert ts.SessionSnapshot.model_json_schema()["properties"]["schema_version"]["const"] == 1
+    payload = snapshot.to_dict()
+    payload["root"] = None
+    assert tracker.snapshot().root is not None
+
+
+def test_child_progress_counts_logical_direct_successes_only() -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("root", total=3, progress=ts.ProgressMode.CHILDREN)
+    async def work() -> None:
+        with ts.task("successful"), ts.task("grandchild"):
+            pass
+        try:
+            with ts.task("failed"):
+                raise LookupError("expected")
+        except LookupError:
+            pass
+        with ts.task("cancelled"):
+            raise asyncio.CancelledError
+
+    async def run() -> None:
+        with pytest.raises(asyncio.CancelledError):
+            await tracker.run(work())
+
+    asyncio.run(run())
+    node = root(tracker)
+    assert node.progress.completed == 1
+    assert node.progress.remaining == 2
+    assert node.child_counts == ts.ChildCounts(total=3, succeeded=1, failed=1, cancelled=1, active=0)
+
+
+def test_child_mode_limits_and_zero_total() -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("root", total=0, progress=ts.ProgressMode.CHILDREN)
+    async def work() -> None:
+        with pytest.raises(ts.TrackingError, match="manual"):
+            ts.advance()
+        with pytest.raises(ValueError, match="parent's total"), ts.task("too many"):
+            pass
+        ts.set_total(None)
+        with ts.task("allowed"):
+            pass
+        with pytest.raises(ValueError, match="registered"):
+            ts.set_total(0)
+
+    asyncio.run(tracker.run(work()))
+    assert root(tracker).progress.completed == 1
+    assert root(tracker).progress.total is None
+
+
+def test_scope_success_does_not_fill_manual_progress() -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("root", total=10)
+    async def work() -> None:
+        ts.advance(2)
+
+    asyncio.run(tracker.run(work()))
+    assert root(tracker).state == ts.TaskState.SUCCEEDED
+    assert root(tracker).progress.remaining == 8
+
+
+def test_taskgroup_preserves_failure_group_and_cancels_siblings() -> None:
+    tracker = ts.StatusTracker()
+    failure = ValueError("boom")
+    started = asyncio.Event()
+
+    @ts.asyncstatus("waiting")
+    async def waiting() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    @ts.asyncstatus("failing")
+    async def failing() -> None:
+        await started.wait()
+        raise failure
+
+    @ts.asyncstatus("root")
+    async def work() -> None:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(waiting())
+            group.create_task(failing())
+
+    with pytest.raises(ExceptionGroup) as raised:
+        asyncio.run(tracker.run(work()))
+    assert raised.value.exceptions == (failure,)
+    node = root(tracker)
+    assert node.state == ts.TaskState.FAILED
+    assert [child.state for child in node.children] == [ts.TaskState.CANCELLED, ts.TaskState.FAILED]
+    assert node.children[1].error == "ValueError: boom"
+    ts.update(message="context restored")
+
+
+@pytest.mark.parametrize("fail_parent", [False, True])
+def test_active_children_diagnostic_preserves_application_failure(fail_parent: bool) -> None:
+    tracker = ts.StatusTracker()
+
+    async def run() -> None:
+        started = asyncio.Event()
+        background: asyncio.Task[None] | None = None
+        failure = ValueError("original")
+
+        @ts.asyncstatus("child")
+        async def child() -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        @ts.asyncstatus("root")
+        async def work() -> None:
+            nonlocal background
+            background = asyncio.create_task(child())
+            await started.wait()
+            if fail_parent:
+                raise failure
+
+        try:
+            if fail_parent:
+                with pytest.raises(ValueError) as raised:
+                    await tracker.run(work())
+                assert raised.value is failure
+            else:
+                with pytest.raises(ts.TrackingError, match="Await all"):
+                    await tracker.run(work())
+        finally:
+            assert background is not None
+            background.cancel()
+            with suppress(asyncio.CancelledError):
+                await background
+
+    asyncio.run(run())
+
+
+def test_late_child_and_closed_handle_are_rejected() -> None:
+    tracker = ts.StatusTracker()
+
+    async def run() -> None:
+        gate = asyncio.Event()
+        background: asyncio.Task[None] | None = None
+        handle: ts.TaskStatus | None = None
+
+        async def late() -> None:
+            await gate.wait()
+            with ts.task("late"):
+                pass
+
+        @ts.asyncstatus("root")
+        async def work() -> None:
+            nonlocal background, handle
+            handle = ts.get_status()
+            background = asyncio.create_task(late())
+
+        await tracker.run(work())
+        assert handle is not None
+        with pytest.raises(ts.TrackingError, match="closed"):
+            handle.update(message="too late")
+        gate.set()
+        assert background is not None
+        with pytest.raises(ts.TrackingError, match="closed"):
+            await background
+
+    asyncio.run(run())
+
+
+def test_root_requirements_single_use_and_pending_snapshots() -> None:
+    tracker = ts.StatusTracker()
+    assert tracker.snapshot().to_dict() == {"schema_version": 1, "state": "pending", "root": None}
+
+    async def empty() -> None:
+        pass
+
+    with pytest.raises(ts.TrackingError, match="root"):
+        asyncio.run(tracker.run(empty()))
+    with pytest.raises(ts.TrackingError, match="single-use"):
+        asyncio.run(tracker.run(empty()))
+
+    async def multiple() -> None:
+        with ts.task("first"):
+            pass
+        with ts.task("second"):
+            pass
+
+    with pytest.raises(ts.TrackingError, match="multiple"):
+        asyncio.run(ts.StatusTracker().run(multiple()))
+    scope = ts.task("single-use")
+    with scope:
+        pass
+    with pytest.raises(ts.TrackingError, match="single-use"), scope:
+        pass
+
+
+def test_elapsed_time_uses_one_snapshot_clock_and_overlapping_wall_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Clock:
+        now = 0.0
+        calls = 0
+
+        def __call__(self) -> float:
+            self.calls += 1
+            return self.now
+
+    tracker = ts.StatusTracker()
+    clock = Clock()
+    monkeypatch.setattr(tracker, "_clock", clock)
+
+    async def run() -> None:
+        first_started, second_started = asyncio.Event(), asyncio.Event()
+        first_release, second_release = asyncio.Event(), asyncio.Event()
+
+        @ts.asyncstatus("child")
+        async def child(started: asyncio.Event, release: asyncio.Event) -> None:
+            started.set()
+            await release.wait()
+
+        @ts.asyncstatus("root")
+        async def work() -> None:
+            clock.now = 1.0
+            first = asyncio.create_task(child(first_started, first_release))
+            await first_started.wait()
+            clock.now = 2.0
+            second = asyncio.create_task(child(second_started, second_release))
+            await second_started.wait()
+            clock.now = 4.0
+            first_release.set()
+            await first
+            clock.now = 6.0
+            second_release.set()
+            await second
+            calls = clock.calls
+            node = root(tracker)
+            assert clock.calls == calls + 1
+            assert node.elapsed_seconds == timedelta(seconds=6)
+            assert [child.elapsed_seconds for child in node.children] == [timedelta(seconds=3), timedelta(seconds=4)]
+            clock.now = 8.0
+
+        await tracker.run(work())
+
+    asyncio.run(run())
+    clock.now = 100.0
+    assert root(tracker).elapsed_seconds == timedelta(seconds=8)
+    assert [child.elapsed_seconds for child in root(tracker).children] == [timedelta(seconds=3), timedelta(seconds=4)]
+
+
+def test_public_models_require_nonnegative_timedeltas_and_reject_nonfinite_values() -> None:
+    fields = {
+        "count": 1,
+        "failure_count": 0,
+        "active": False,
+        "latest_state": ts.TaskState.SUCCEEDED,
+        "latest_error": None,
+        "last_seconds": timedelta(),
+    }
+    for value in (float("nan"), float("inf"), timedelta(seconds=-1), 0.0):
+        with pytest.raises(ValidationError):
+            ts.AttemptSummary.model_validate({**fields, "cumulative_seconds": value})
+    progress = ts.ProgressSnapshot.model_validate({"mode": "manual", "completed": 0, "total": None, "remaining": None})
+    assert progress.mode is ts.ProgressMode.MANUAL
+    with pytest.raises(ValidationError):
+        ts.ProgressSnapshot.model_validate({"mode": "manual", "completed": "1", "total": None, "remaining": None})
+
+
+def test_caught_child_failures_restore_the_parent_scope() -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("root")
+    async def work() -> None:
+        parent = ts.get_status()
+        for error in (ValueError("child"), asyncio.CancelledError()):
+            with pytest.raises(type(error)), ts.task("child"):
+                raise error
+            assert ts.get_status() is parent
+        ts.update(message="recovered")
+
+    asyncio.run(tracker.run(work()))
+    assert root(tracker).state == ts.TaskState.SUCCEEDED
+    assert root(tracker).message == "recovered"
+
+
+def test_bad_exception_description_does_not_replace_original(caplog: pytest.LogCaptureFixture) -> None:
+    class BadError(Exception):
+        def __str__(self) -> str:
+            raise ValueError("cannot stringify")
+
+    failure = BadError()
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("root")
+    async def work() -> None:
+        raise failure
+
+    with pytest.raises(BadError) as raised:
+        asyncio.run(tracker.run(work()))
+    assert raised.value is failure
+    assert root(tracker).error == "BadError"
+    assert "preserving the original exception" in caplog.text
