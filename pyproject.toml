@@ -1,6 +1,6 @@
 [project]
 name = "asyncio-task-status"
-version = "0.1.6"
+version = "0.1.7"
 description = "A way to track and show status of long tasks"
 readme = "README.md"
 requires-python = ">=3.14"
