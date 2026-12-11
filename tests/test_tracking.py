@@ -597,3 +597,62 @@ def test_syncstatus_tracks_sync_functions_and_preserves_metadata() -> None:
     assert failed.state == ts.TaskState.FAILED and failed.error == "ValueError: boom"
     assert computed.state == ts.TaskState.SUCCEEDED
     assert computed.message == "computed" and computed.progress.completed == 1
+
+
+def test_sync_status_tracker_tracks_sync_scopes_and_waiter_attempts() -> None:
+    tracker = ts.SyncStatusTracker()
+
+    @ts.syncstatus("check")
+    def check() -> None:
+        pass
+
+    @ts.syncstatus("wait", waiter=True)
+    def wait() -> None:
+        check()
+        check()
+
+    @ts.syncstatus("root", total=2)
+    def work() -> None:
+        with ts.task("inline"):
+            ts.update(message="working")
+        wait()
+
+    with tracker as entered:
+        assert entered is tracker
+        assert tracker.snapshot().state == ts.TaskState.RUNNING
+        work()
+
+    snapshot = tracker.snapshot()
+    assert snapshot.state == ts.TaskState.SUCCEEDED
+    assert snapshot.root is not None
+    root_node = snapshot.root
+    assert root_node.children[0].message == "working"
+    check_node = root_node.children[1].children[0]
+    assert check_node.name == "check"
+    assert check_node.attempt_summary is not None
+    assert check_node.attempt_summary.count == 2
+
+
+def test_sync_status_tracker_requires_root_preserves_errors_and_is_single_use() -> None:
+    empty = ts.SyncStatusTracker()
+    with pytest.raises(ts.TrackingError, match="root"), empty:
+        pass
+    assert empty.snapshot().state == ts.TaskState.FAILED
+
+    with pytest.raises(ts.TrackingError, match="single-use"), empty:
+        pass
+
+    tracker = ts.SyncStatusTracker()
+    failure = ValueError("boom")
+
+    @ts.syncstatus("root")
+    def work() -> None:
+        raise failure
+
+    with pytest.raises(ValueError) as raised, tracker:
+        work()
+    assert raised.value is failure
+    assert tracker.snapshot().state == ts.TaskState.FAILED
+    root_node = tracker.snapshot().root
+    assert root_node is not None
+    assert root_node.state == ts.TaskState.FAILED

@@ -11,7 +11,7 @@ from threading import get_ident
 from time import monotonic
 from types import TracebackType
 from typing import Literal, Self
-from weakref import ReferenceType, ref
+from weakref import ref
 
 from ._models import (
     AttemptSummary,
@@ -100,7 +100,7 @@ class _Options:
         _validate_options(self.name, self.total, self.waiter, self.ignore_children)
 
 
-type _GroupKey = tuple[object, ReferenceType[asyncio.Task[object]]]
+type _GroupKey = tuple[object, object]
 
 
 @dataclass
@@ -192,7 +192,7 @@ class _Node:
 class TaskStatus:
     """A handle for updates to one invocation; closed when that invocation exits."""
 
-    def __init__(self, node: _Node, tracker: StatusTracker | None) -> None:
+    def __init__(self, node: _Node, tracker: _StatusTracker | None) -> None:
         self._node = node
         self._tracker = tracker
         self._open = True
@@ -231,15 +231,15 @@ class TaskStatus:
 
 @dataclass(frozen=True)
 class _Context:
-    tracker: StatusTracker | None
+    tracker: _StatusTracker | None
     status: TaskStatus | None
 
 
 _current: ContextVar[_Context | None] = ContextVar("asyncio_task_status", default=None)
 
 
-class StatusTracker:
-    """An independent, single-use session for one instrumented root operation."""
+class _StatusTracker:
+    _requires_asyncio_task = False
 
     def __init__(self) -> None:
         self._state = TaskState.PENDING
@@ -253,28 +253,8 @@ class StatusTracker:
     def _check_access(self) -> None:
         if self._thread is not None and self._thread != get_ident():
             raise TrackingError("Tracking sessions cannot be accessed across threads")
-        if self._state == TaskState.RUNNING and asyncio.get_running_loop() is not self._loop:
-            raise TrackingError("Tracking sessions cannot be accessed across event loops")
 
-    async def run[T](self, coroutine: Coroutine[object, object, T]) -> T:
-        if self._state != TaskState.PENDING:
-            coroutine.close()
-            raise TrackingError("Tracking sessions are single-use")
-        async with self:
-            return await coroutine
-
-    async def __aenter__(self) -> Self:
-        if self._state != TaskState.PENDING:
-            raise TrackingError("Tracking sessions are single-use")
-        self._thread = get_ident()
-        self._loop = asyncio.get_running_loop()
-        self._state = TaskState.RUNNING
-        self._token = _current.set(_Context(self, None))
-        return self
-
-    async def __aexit__(
-        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
-    ) -> Literal[False]:
+    def _exit(self, exc: BaseException | None) -> Literal[False]:
         assert self._token is not None
         try:
             if exc is not None:
@@ -308,9 +288,17 @@ class StatusTracker:
             parent._check_open()
             parent_node = parent._node
             if parent_node.options.waiter and operation is not None:
-                caller = asyncio.current_task()
-                assert caller is not None
-                group_key = (operation, ref(caller))
+                try:
+                    caller = asyncio.current_task()
+                except RuntimeError:
+                    assert not self._requires_asyncio_task
+                    caller = None
+                if caller is None:
+                    assert not self._requires_asyncio_task
+                    caller_key: object = self
+                else:
+                    caller_key = ref(caller)
+                group_key = (operation, caller_key)
                 existing = parent_node.groups.get(group_key)
                 if existing is not None:
                     if existing.active or existing.has_active_descendants():
@@ -341,6 +329,55 @@ class StatusTracker:
                 node.attempt_started = now
                 parent_node.groups[group_key] = node
         return node
+
+
+class StatusTracker(_StatusTracker):
+    """An independent, single-use session for one instrumented root operation."""
+
+    _requires_asyncio_task = True
+
+    def _check_access(self) -> None:
+        super()._check_access()
+        if self._state == TaskState.RUNNING and asyncio.get_running_loop() is not self._loop:
+            raise TrackingError("Tracking sessions cannot be accessed across event loops")
+
+    async def run[T](self, coroutine: Coroutine[object, object, T]) -> T:
+        if self._state != TaskState.PENDING:
+            coroutine.close()
+            raise TrackingError("Tracking sessions are single-use")
+        async with self:
+            return await coroutine
+
+    async def __aenter__(self) -> Self:
+        if self._state != TaskState.PENDING:
+            raise TrackingError("Tracking sessions are single-use")
+        self._thread = get_ident()
+        self._loop = asyncio.get_running_loop()
+        self._state = TaskState.RUNNING
+        self._token = _current.set(_Context(self, None))
+        return self
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> Literal[False]:
+        return self._exit(exc)
+
+
+class SyncStatusTracker(_StatusTracker):
+    """An independent, single-use session for synchronous instrumented work."""
+
+    def __enter__(self) -> Self:
+        if self._state != TaskState.PENDING:
+            raise TrackingError("Tracking sessions are single-use")
+        self._thread = get_ident()
+        self._state = TaskState.RUNNING
+        self._token = _current.set(_Context(self, None))
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> Literal[False]:
+        return self._exit(exc)
 
 
 class _Scope:

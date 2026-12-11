@@ -77,6 +77,25 @@ The tracker exits before the renderer, so the final display includes the
 terminal session state. Like `run()`, the context manager requires one enclosing
 instrumented root and propagates exceptions and cancellation.
 
+For synchronous applications, `SyncStatusTracker` provides the equivalent
+regular context manager:
+
+```python
+@ts.syncstatus("Build config")
+def build_config(): ...
+
+
+tracker = ts.SyncStatusTracker()
+with tracker:
+    build_config()
+tracker.snapshot()
+```
+
+Use `@ts.syncstatus(...)` and `ts.task(...)` for synchronous scopes inside it.
+Like `StatusTracker`, the session requires one enclosing instrumented root and
+is single-use. See the [synchronous example](examples/sync_status.py), runnable
+with `uv run examples/sync_status.py`.
+
 Context is inherited when asyncio tasks are created, so parallel scopes attach
 to the correct parent. Keep a parent scope open until its spawned children have
 finished, preferably using a TaskGroup. Tracking does not await or cancel your
@@ -106,6 +125,8 @@ tracking. Late children inheriting a closed scope raise `TrackingError`.
   `TaskStatus.record_attempt(...)` update a specific scope. Retained handles
   refer to their original scope and are closed when that scope exits.
 - `StatusTracker.snapshot()` returns a detached `SessionSnapshot`.
+- `SyncStatusTracker()` activates a synchronous session with `with tracker:`;
+  `snapshot()` returns the same detached `SessionSnapshot` shape.
 - `SessionSnapshot.to_dict()` returns JSON-compatible primitives.
 - `TerminalRenderer(tracker, *, output=None,
   refresh_interval=timedelta(seconds=0.1))` attaches an async terminal view

@@ -9,6 +9,7 @@ from ._models import (
 )
 from ._tracking import (
     StatusTracker,
+    SyncStatusTracker,
     TaskStatus,
     TrackingError,
     asyncstatus,
@@ -29,6 +30,7 @@ __all__ = [
     "ProgressSnapshot",
     "SessionSnapshot",
     "StatusTracker",
+    "SyncStatusTracker",
     "TaskSnapshot",
     "TaskState",
     "TaskStatus",
