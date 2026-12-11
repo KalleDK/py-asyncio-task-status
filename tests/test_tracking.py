@@ -565,3 +565,35 @@ def test_bad_exception_description_does_not_replace_original(caplog: pytest.LogC
     assert raised.value is failure
     assert root(tracker).error == "BadError"
     assert "preserving the original exception" in caplog.text
+
+
+def test_syncstatus_tracks_sync_functions_and_preserves_metadata() -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.syncstatus("compute", total=1)
+    def compute(value: int, *, extra: int = 0) -> int:
+        """Sync metadata."""
+        with ts.task("child"):
+            pass
+        ts.update(message="computed")
+        return value + extra
+
+    @ts.syncstatus("failing")
+    def failing() -> None:
+        raise ValueError("boom")
+
+    @ts.asyncstatus("root", total=2)
+    async def work() -> int:
+        with suppress(ValueError):
+            failing()
+        return compute(3, extra=4)
+
+    assert compute.__name__ == "compute"
+    assert compute.__doc__ == "Sync metadata."
+    assert compute(1) == 1
+    assert asyncio.run(tracker.run(work())) == 7
+    node = root(tracker)
+    failed, computed = node.children
+    assert failed.state == ts.TaskState.FAILED and failed.error == "ValueError: boom"
+    assert computed.state == ts.TaskState.SUCCEEDED
+    assert computed.message == "computed" and computed.progress.completed == 1

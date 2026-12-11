@@ -94,6 +94,8 @@ tracking. Late children inheriting a closed scope raise `TrackingError`.
   for the duration of the block and restores the previous context on exit.
 - `asyncstatus(name, *, total=None, waiter=False, ignore_children=False)`
   decorates async operations.
+- `syncstatus(name, *, total=None, waiter=False, ignore_children=False)`
+  decorates synchronous functions called inside a session.
 - `task(name, *, total=None, waiter=False)` creates a synchronous inline scope
   and returns a `TaskStatus` handle.
 - `get_status()` returns the innermost active handle or a no-op handle outside

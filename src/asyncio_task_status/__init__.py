@@ -15,6 +15,7 @@ from ._tracking import (
     get_status,
     record_attempt,
     set_total,
+    syncstatus,
     task,
     update,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "get_status",
     "record_attempt",
     "set_total",
+    "syncstatus",
     "task",
     "update",
 ]

@@ -11,7 +11,7 @@ class Client:
     checks_remaining: int
     fails: bool = False
 
-    async def create(self) -> None:
+    async def create(self, config: dict[str, str]) -> None:
         await asyncio.sleep(0.5)
 
     async def is_ready(self) -> bool:
@@ -20,6 +20,12 @@ class Client:
         if self.fails and self.checks_remaining == 0:
             raise RuntimeError(f"{self.name} failed readiness checks")
         return self.checks_remaining == 0
+
+
+@ats.syncstatus("Build config")
+def build_config(client: Client) -> dict[str, str]:
+    ats.update(message=f"{client.name}: rendering config")
+    return {"hostname": client.name, "image": "debian-13"}
 
 
 @ats.asyncstatus("Poll client status")
@@ -38,12 +44,12 @@ async def wait_until_ready(client: Client) -> None:
         await asyncio.sleep(0.03)
 
 
-@ats.asyncstatus("Provision server", total=2)
+@ats.asyncstatus("Provision server", total=3)
 async def provision_server(client: Client) -> None:
-
     ats.update(message=client.name)
+    config = build_config(client)
     with ats.task("Create server"):
-        await client.create()
+        await client.create(config)
     await wait_until_ready(client)
 
 

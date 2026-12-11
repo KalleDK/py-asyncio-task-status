@@ -426,6 +426,24 @@ def asyncstatus[**P, R](
     return decorate
 
 
+def syncstatus[**P, R](
+    name: str, *, total: int | None = None, waiter: bool = False, ignore_children: bool = False
+) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    options = _Options(name, total, waiter, ignore_children)
+
+    def decorate(function: Callable[P, R]) -> Callable[P, R]:
+        operation = object()
+
+        @wraps(function)
+        def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
+            with _Scope(options, operation):
+                return function(*args, **kwargs)
+
+        return wrapped
+
+    return decorate
+
+
 def get_status() -> TaskStatus:
     context = _current.get()
     if context is not None:
