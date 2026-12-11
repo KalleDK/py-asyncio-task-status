@@ -63,15 +63,54 @@ def _label(node: TaskSnapshot) -> Text:
     return label
 
 
-def _tree(snapshot: SessionSnapshot) -> Tree:
+def _tree(snapshot: SessionSnapshot, *, collapse: bool = False) -> Tree:
     tree = Tree(Text(f"Session: {snapshot.state.value}"))
+    details: dict[str, tuple[bool, bool, int]] = {}
+
+    def inspect(node: TaskSnapshot) -> tuple[bool, bool, int]:
+        children = [inspect(child) for child in node.children]
+        has_active = not node.state.terminal or node.child_counts.active > 0 or any(active for _, active, _ in children)
+        successful = (
+            node.state == TaskState.SUCCEEDED
+            and node.child_counts.failed == 0
+            and node.child_counts.cancelled == 0
+            and not has_active
+            and node.child_counts.total == len(node.children)
+            and (node.attempt_summary is None or node.attempt_summary.failure_count == 0)
+            and all(success for success, _, _ in children)
+        )
+        count = sum(1 + descendants for _, _, descendants in children)
+        details[node.id] = successful, has_active, count
+        return successful, has_active, count
 
     def add(parent: Tree, node: TaskSnapshot) -> None:
-        child = parent.add(_label(node))
+        label = _label(node)
+        if collapse and node.state.terminal and node.children and all(details[item.id][0] for item in node.children):
+            count = details[node.id][2]
+            label.append(f" | {count} successful descendants collapsed")
+            parent.add(label)
+            return
+
+        child = parent.add(label)
+        group_successes = (
+            collapse
+            and bool(node.children)
+            and not any(details[item.id][1] for item in node.children)
+            and not all(details[item.id][0] for item in node.children)
+        )
+        successes = sum(details[item.id][0] for item in node.children) if group_successes else 0
         for descendant in node.children:
+            if group_successes and details[descendant.id][0]:
+                if successes:
+                    suffix = "task" if successes == 1 else "tasks"
+                    child.add(Text(f"✅ {successes} successful {suffix} collapsed", style="green"))
+                    successes = 0
+                continue
             add(child, descendant)
 
     if snapshot.root is not None:
+        if collapse:
+            inspect(snapshot.root)
         add(tree, snapshot.root)
     return tree
 
@@ -110,7 +149,7 @@ class TerminalRenderer:
         self._used = True
         if self._console.is_terminal:
             self._live = Live(
-                _tree(self._tracker.snapshot()),
+                _tree(self._tracker.snapshot(), collapse=True),
                 console=self._console,
                 auto_refresh=False,
                 redirect_stdout=False,
@@ -141,7 +180,7 @@ class TerminalRenderer:
                     await self._stop.wait()
             except TimeoutError:
                 assert self._live is not None
-                self._live.update(_tree(self._tracker.snapshot()), refresh=True)
+                self._live.update(_tree(self._tracker.snapshot(), collapse=True), refresh=True)
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
@@ -159,7 +198,7 @@ class TerminalRenderer:
             if self._live is None:
                 self._console.print(final)
             else:
-                self._live.update(final, refresh=True)
+                self._live.update(final)
         except BaseException as error:
             _logger.exception("Could not display the final task status")
             errors.append(error)
