@@ -151,10 +151,13 @@ are reusable.
   a handle with the same `update`, `set_total`, and `record_attempt` methods.
   Handles close when their invocation exits.
 - `waiter=True` groups repeated sequential calls to the same directly nested
-  decorated operation in the same asyncio task. Fifty checks become one child
-  with fifty attempts, latest outcome, aggregate failure count, and timing.
-  Different caller tasks and decorated operations are not merged. Inline
-  `task()` scopes remain distinct; use nesting to distinguish independent checks.
+  decorated operation, or inline `task()` scopes with the same name and options,
+  in the same asyncio task. Fifty checks become one child with fifty attempts,
+  latest outcome, aggregate failure count, and timing. Different caller tasks,
+  decorated operations, and inline scopes with different names or options are
+  not merged. Inline scopes and decorated operations are never merged with each
+  other. Give independent inline checks different names or use nesting to keep
+  them separate. The same rules apply to synchronous sessions.
 - Application code owns retries and polling intervals. Returning `False` is a
   successful check, not readiness or failure. A group stays running until its
   waiter exits; its latest attempt outcome is reported separately. If the

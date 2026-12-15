@@ -287,7 +287,7 @@ class _StatusTracker:
         if parent is not None:
             parent._check_open()
             parent_node = parent._node
-            if parent_node.options.waiter and operation is not None:
+            if parent_node.options.waiter:
                 try:
                     caller = asyncio.current_task()
                 except RuntimeError:
@@ -298,7 +298,7 @@ class _StatusTracker:
                     caller_key: object = self
                 else:
                     caller_key = ref(caller)
-                group_key = (operation, caller_key)
+                group_key = (operation if operation is not None else options, caller_key)
                 existing = parent_node.groups.get(group_key)
                 if existing is not None:
                     if existing.active or existing.has_active_descendants():

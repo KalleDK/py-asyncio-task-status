@@ -3,9 +3,10 @@ from datetime import timedelta
 from io import StringIO
 
 import pytest
+from rich.console import Console
 
 import asyncio_task_status as ts
-from asyncio_task_status.renderer.terminal import TerminalRenderer
+from asyncio_task_status.renderer.terminal import TerminalRenderer, _tree  # pyright: ignore[reportPrivateUsage]
 
 
 def test_fifty_checks_consolidate_and_replace_attempt_subtrees(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,7 +237,7 @@ def test_check_finishing_after_waiter_cancellation_preserves_cancellation() -> N
     asyncio.run(run())
 
 
-def test_waiter_grouping_separates_tasks_operations_and_inline_scopes() -> None:
+def test_waiter_grouping_separates_tasks_operations_and_inline_options() -> None:
     tracker = ts.StatusTracker()
     decorator = ts.asyncstatus("same name")
 
@@ -251,6 +252,8 @@ def test_waiter_grouping_separates_tasks_operations_and_inline_scopes() -> None:
     async def checks() -> None:
         for _ in range(3):
             await check()
+            with ts.task("inline"):
+                pass
 
     @ts.asyncstatus("wait", waiter=True)
     async def wait() -> None:
@@ -261,13 +264,89 @@ def test_waiter_grouping_separates_tasks_operations_and_inline_scopes() -> None:
         for _ in range(2):
             with ts.task("inline"):
                 pass
+        with ts.task("inline", total=1):
+            pass
+        with ts.task("same name"):
+            pass
 
     asyncio.run(tracker.run(wait()))
     node = tracker.snapshot().root
     assert node is not None
-    assert len(node.children) == 5
-    summaries = [child.attempt_summary for child in node.children]
-    assert [summary.count if summary else None for summary in summaries] == [3, 3, 1, None, None]
+    assert len(node.children) == 8
+    counts = sorted(
+        (child.name, child.attempt_summary.count) for child in node.children if child.attempt_summary is not None
+    )
+    assert counts == [
+        ("inline", 1),
+        ("inline", 2),
+        ("inline", 3),
+        ("inline", 3),
+        ("same name", 1),
+        ("same name", 1),
+        ("same name", 3),
+        ("same name", 3),
+    ]
+
+
+def test_inline_retries_group_and_render_final_success() -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("wait", waiter=True, total=1)
+    async def wait() -> None:
+        for attempt in range(3):
+            try:
+                with ts.task("check"):
+                    if attempt < 2:
+                        raise LookupError("not found")
+            except LookupError:
+                await asyncio.sleep(0)
+
+    asyncio.run(tracker.run(wait()))
+    root = tracker.snapshot().root
+    assert root is not None
+    assert root.child_counts.total == 1
+    assert root.child_counts.succeeded == 1
+    assert root.child_counts.failed == 0
+    check = root.children[0]
+    assert check.state == ts.TaskState.SUCCEEDED
+    assert check.attempt_summary is not None
+    assert check.attempt_summary.count == 3
+    assert check.attempt_summary.failure_count == 2
+    assert check.attempt_summary.latest_state == ts.TaskState.SUCCEEDED
+    assert check.attempt_summary.latest_error is None
+    output = StringIO()
+    Console(file=output, width=240).print(_tree(tracker.snapshot(), collapse=True))
+    rendered = output.getvalue()
+    assert "3 checks, 2 failures, last check: succeeded, finished" in rendered
+    assert rendered.count("check (") == 1
+
+
+def test_sync_inline_retries_and_non_waiter_scopes() -> None:
+    tracker = ts.SyncStatusTracker()
+    with tracker, ts.task("root"):
+        with ts.task("wait", waiter=True):
+            for attempt in range(2):
+                try:
+                    with ts.task("check"):
+                        if attempt == 0:
+                            raise LookupError("not found")
+                except LookupError:
+                    pass
+        for _ in range(2):
+            with ts.task("ordinary"):
+                pass
+
+    root = tracker.snapshot().root
+    assert root is not None
+    waiter, first, second = root.children
+    assert first.name == second.name == "ordinary"
+    assert first.attempt_summary is second.attempt_summary is None
+    assert waiter.child_counts.succeeded == 1
+    assert waiter.child_counts.failed == 0
+    summary = waiter.children[0].attempt_summary
+    assert summary is not None
+    assert summary.count == 2
+    assert summary.failure_count == 1
 
 
 def test_manual_attempts_do_not_infer_loop_iterations() -> None:
