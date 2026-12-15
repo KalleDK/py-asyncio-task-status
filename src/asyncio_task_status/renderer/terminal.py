@@ -142,29 +142,35 @@ class TerminalRenderer:
         self._worker: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
         self._used = False
+        self._finished = False
 
     async def __aenter__(self) -> Self:
         if self._used:
             raise TrackingError("TerminalRenderer instances are single-use")
         self._used = True
         if self._console.is_terminal:
+            snapshot = self._tracker.snapshot()
             self._live = Live(
-                _tree(self._tracker.snapshot(), collapse=True),
+                _tree(snapshot, collapse=not snapshot.state.terminal),
                 console=self._console,
                 auto_refresh=False,
                 redirect_stdout=False,
                 redirect_stderr=False,
             )
             try:
-                self._live.start(refresh=True)
+                self._live.start(refresh=not snapshot.state.terminal)
+                if snapshot.state.terminal:
+                    self._live.stop()
+                    self._finished = True
             except BaseException:
                 try:
                     self._live.stop()
                 except BaseException:
                     _logger.exception("Could not restore the terminal after renderer startup failed")
                 raise
-            self._worker = asyncio.create_task(self._refresh(), name="asyncio-task-status-renderer")
-            self._worker.add_done_callback(self._report_failure)
+            if not self._finished:
+                self._worker = asyncio.create_task(self._refresh(), name="asyncio-task-status-renderer")
+                self._worker.add_done_callback(self._report_failure)
         return self
 
     def _report_failure(self, worker: asyncio.Task[None]) -> None:
@@ -180,7 +186,13 @@ class TerminalRenderer:
                     await self._stop.wait()
             except TimeoutError:
                 assert self._live is not None
-                self._live.update(_tree(self._tracker.snapshot(), collapse=True), refresh=True)
+                snapshot = self._tracker.snapshot()
+                if snapshot.state.terminal:
+                    self._live.update(_tree(snapshot))
+                    self._live.stop()
+                    self._finished = True
+                    return
+                self._live.update(_tree(snapshot, collapse=True), refresh=True)
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
@@ -194,16 +206,17 @@ class TerminalRenderer:
             _logger.exception("Could not finish the task status refresh worker")
             errors.append(error)
         try:
-            final = _tree(self._tracker.snapshot())
-            if self._live is None:
-                self._console.print(final)
-            else:
-                self._live.update(final)
+            if not self._finished:
+                final = _tree(self._tracker.snapshot())
+                if self._live is None:
+                    self._console.print(final)
+                else:
+                    self._live.update(final)
         except BaseException as error:
             _logger.exception("Could not display the final task status")
             errors.append(error)
         finally:
-            if self._live is not None:
+            if self._live is not None and not self._finished:
                 try:
                     self._live.stop()
                 except BaseException as error:

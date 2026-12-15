@@ -125,6 +125,23 @@ def test_live_tree_collapses_successful_branch_beside_running_sibling() -> None:
     assert "compile" not in rendered and "lint" not in rendered
 
 
+def test_live_tree_keeps_completed_leaf_beside_active_sibling() -> None:
+    tracker = ts.StatusTracker()
+    output = StringIO()
+
+    @ts.asyncstatus("deploy")
+    async def work() -> None:
+        with ts.task("build"):
+            pass
+        with ts.task("publish"):
+            Console(file=output, width=240).print(_tree(tracker.snapshot(), collapse=True))
+
+    asyncio.run(tracker.run(work()))
+    rendered = output.getvalue()
+    assert "build" in rendered and "publish" in rendered
+    assert "collapsed" not in rendered
+
+
 def test_live_tree_keeps_failed_attempt_history_visible() -> None:
     tracker = ts.StatusTracker()
     output = StringIO()
@@ -150,9 +167,10 @@ def test_live_tree_keeps_failed_attempt_history_visible() -> None:
     assert "1 failures" in output.getvalue()
 
 
-def test_interactive_renderer_collapses_live_and_expands_final_tree() -> None:
+@pytest.mark.parametrize("failed", [False, True])
+def test_interactive_renderer_collapses_live_and_expands_final_tree(failed: bool) -> None:
     output = StringIO()
-    console = Console(file=output, force_terminal=True, width=240, height=20)
+    console = Console(file=output, force_terminal=True, width=240, height=4)
     tracker = ts.StatusTracker()
     finish = asyncio.Event()
 
@@ -165,6 +183,8 @@ def test_interactive_renderer_collapses_live_and_expands_final_tree() -> None:
                 pass
         with ts.task("publish"):
             await finish.wait()
+        if failed:
+            raise ValueError("deploy failed")
 
     async def run() -> None:
         async with TerminalRenderer(tracker, output=console, refresh_interval=timedelta(milliseconds=10)):
@@ -175,11 +195,39 @@ def test_interactive_renderer_collapses_live_and_expands_final_tree() -> None:
             assert "compile" not in output.getvalue()
             assert not task.done()
             finish.set()
-            await task
+            if failed:
+                with pytest.raises(ValueError, match="deploy failed"):
+                    await task
+            else:
+                await task
+            async with asyncio.timeout(1):
+                while "compile" not in output.getvalue():
+                    await asyncio.sleep(0.01)
+            assert "lint" in output.getvalue()
+            assert f"Session: {'failed' if failed else 'succeeded'}" in output.getvalue()
 
     asyncio.run(run())
-    assert "compile" in output.getvalue()
-    assert "lint" in output.getvalue()
+    assert output.getvalue().count("compile") == 1
+    assert output.getvalue().count("lint") == 1
+
+
+def test_interactive_renderer_prints_already_completed_session_once() -> None:
+    output = StringIO()
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("job")
+    async def work() -> None:
+        with ts.task("compile"):
+            pass
+
+    async def run() -> None:
+        await tracker.run(work())
+        async with TerminalRenderer(tracker, output=Console(file=output, force_terminal=True, width=200)):
+            assert "compile" in output.getvalue()
+
+    asyncio.run(run())
+    assert output.getvalue().count("compile") == 1
+    assert "collapsed" not in output.getvalue()
 
 
 def test_live_overflow_is_clipped_and_final_tree_is_complete() -> None:

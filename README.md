@@ -296,11 +296,13 @@ final tree when output is redirected. Task names and messages are literal text,
 not markup. States are labeled in text, not just color.
 
 During live rendering, completed branches with entirely successful descendants
-are collapsed. Successful siblings are grouped when all siblings have finished
-and at least one branch was unsuccessful; failures and cancellations remain
-visible. A successful branch can collapse its own descendants even while a
-sibling is running. If the live tree still exceeds the terminal height, it is
-clipped. On exit, the complete uncollapsed tree is printed.
+are collapsed, even while a sibling is running. Siblings remain separate while
+any sibling is active. Once all siblings finish, successful siblings are grouped
+if at least one branch was unsuccessful; failures, cancellations, and failed
+check history remain visible. If the live tree still exceeds the terminal
+height, it is clipped. When the session finishes, the interactive renderer
+prints the complete uncollapsed tree. Exiting the renderer earlier prints the
+current tree uncollapsed instead; redirected output is printed on exit.
 
 `output` accepts a Rich `Console`, a text stream, or `None` for standard output.
 A supplied console is used as-is, preserving its configuration.
@@ -322,6 +324,10 @@ uv run examples/provision_new.py
 
 The provisioning examples intentionally fail one server to demonstrate
 failure reporting and propagate the resulting exception.
+
+Run `uv run examples/terminal_collapse.py` in a terminal to see nested build and
+documentation branches collapse while their publish sibling is still running,
+followed by the expanded final tree. The example runs for about 12 seconds.
 
 For a larger live display, run `uv run examples/balanced_tree.py`. It builds
 149 nodes over about 30 seconds, with at most four children per node and
