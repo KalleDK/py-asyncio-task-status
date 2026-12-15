@@ -299,7 +299,9 @@ During live rendering, completed branches with entirely successful descendants
 are collapsed, even while a sibling is running. Siblings remain separate while
 any sibling is active. Once all siblings finish, successful siblings are grouped
 if at least one branch was unsuccessful; failures, cancellations, and failed
-check history remain visible. If the live tree still exceeds the terminal
+check history remain visible. Tasks using `ignore_children=True` can also be
+collapsed or grouped when their child-state counts report all children succeeded.
+If the live tree still exceeds the terminal
 height, it is clipped. When the session finishes, the interactive renderer
 prints the complete uncollapsed tree. Exiting the renderer earlier prints the
 current tree uncollapsed instead; redirected output is printed on exit.

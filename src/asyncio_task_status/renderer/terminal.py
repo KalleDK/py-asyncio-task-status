@@ -75,7 +75,7 @@ def _tree(snapshot: SessionSnapshot, *, collapse: bool = False) -> Tree:
             and node.child_counts.failed == 0
             and node.child_counts.cancelled == 0
             and not has_active
-            and node.child_counts.total == len(node.children)
+            and node.child_counts.succeeded == node.child_counts.total
             and (node.attempt_summary is None or node.attempt_summary.failure_count == 0)
             and all(success for success, _, _ in children)
         )

@@ -142,6 +142,75 @@ def test_live_tree_keeps_completed_leaf_beside_active_sibling() -> None:
     assert "collapsed" not in rendered
 
 
+@pytest.mark.parametrize("failure", [None, ValueError("not ready"), asyncio.CancelledError("cancelled")])
+def test_live_tree_collapses_parent_only_when_hidden_children_succeed(failure: BaseException | None) -> None:
+    tracker = ts.StatusTracker()
+    snapshots: list[ts.SessionSnapshot] = []
+
+    @ts.asyncstatus("get template versions")
+    async def get_versions() -> None:
+        snapshots.append(tracker.snapshot())
+        if failure is not None:
+            raise failure
+
+    @ts.asyncstatus("prepare template", ignore_children=True)
+    async def prepare() -> None:
+        try:
+            await get_versions()
+        except ValueError, asyncio.CancelledError:
+            pass
+
+    @ts.asyncstatus("deploy")
+    async def work() -> None:
+        with ts.task("preparing templates"):
+            await prepare()
+        snapshots.append(tracker.snapshot())
+
+    asyncio.run(tracker.run(work()))
+    for index, snapshot in enumerate(snapshots):
+        assert snapshot.root is not None
+        prepare_node = snapshot.root.children[0].children[0]
+        assert prepare_node.children == ()
+        assert prepare_node.child_counts.total == 1
+        assert prepare_node.child_counts.succeeded == int(index == 1 and failure is None)
+        assert prepare_node.child_counts.active == int(index == 0)
+        output = StringIO()
+        Console(file=output, width=240).print(_tree(snapshot, collapse=True))
+        rendered = output.getvalue()
+        assert "preparing templates" in rendered
+        assert "get template versions" not in rendered
+        if index == 1 and failure is None:
+            assert "1 successful descendants collapsed" in rendered
+            assert "prepare template" not in rendered
+        else:
+            assert "collapsed" not in rendered
+            assert "prepare template" in rendered
+
+
+def test_live_tree_groups_successful_task_with_hidden_children() -> None:
+    tracker = ts.StatusTracker()
+    output = StringIO()
+
+    @ts.asyncstatus("prepare template", ignore_children=True)
+    async def prepare() -> None:
+        with ts.task("get template versions"):
+            pass
+
+    @ts.asyncstatus("deploy")
+    async def work() -> None:
+        await prepare()
+        with pytest.raises(ValueError), ts.task("publish"):
+            raise ValueError("publish failed")
+        Console(file=output, width=240).print(_tree(tracker.snapshot(), collapse=True))
+
+    asyncio.run(tracker.run(work()))
+    rendered = output.getvalue()
+    assert "1 successful task collapsed" in rendered
+    assert "prepare template" not in rendered
+    assert "get template versions" not in rendered
+    assert "publish failed" in rendered
+
+
 def test_live_tree_keeps_failed_attempt_history_visible() -> None:
     tracker = ts.StatusTracker()
     output = StringIO()
