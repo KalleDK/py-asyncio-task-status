@@ -128,7 +128,7 @@ class _Node:
     attempt_started: float = 0.0
 
     def completed_children(self) -> int:
-        return sum(child.state == TaskState.SUCCEEDED for child in self.children)
+        return sum(child.state.successful for child in self.children)
 
     def has_active_descendants(self) -> bool:
         return any(child.active or child.has_active_descendants() for child in self.children)
@@ -147,10 +147,9 @@ class _Node:
 
     def snapshot(self, now: float) -> TaskSnapshot:
         children = () if self.options.ignore_children else tuple(child.snapshot(now) for child in self.children)
-        succeeded = sum(child.state == TaskState.SUCCEEDED for child in self.children)
+        succeeded = self.completed_children()
         failed = sum(child.state == TaskState.FAILED for child in self.children)
         cancelled = sum(child.state == TaskState.CANCELLED for child in self.children)
-        completed = self.completed_children()
         summary = None
         if self.grouped:
             summary = AttemptSummary(
@@ -170,9 +169,9 @@ class _Node:
             state=self.state,
             elapsed_seconds=timedelta(seconds=(self.ended if self.ended is not None else now) - self.started),
             progress=ProgressSnapshot(
-                completed=completed,
+                completed=succeeded,
                 total=self.total,
-                remaining=None if self.total is None else self.total - completed,
+                remaining=None if self.total is None else self.total - succeeded,
             ),
             manual_attempts=self.manual_attempts,
             attempt_summary=summary,
@@ -196,6 +195,7 @@ class TaskStatus:
         self._node = node
         self._tracker = tracker
         self._open = True
+        self._no_result = False
 
     def _check_open(self) -> None:
         if self._tracker is None:
@@ -227,6 +227,11 @@ class TaskStatus:
         self._node.manual_attempts += 1
         if message is not None:
             self._node.message = message
+
+    def no_result(self) -> None:
+        """Mark this invocation as having completed without a result."""
+        self._check_open()
+        self._no_result = True
 
 
 @dataclass(frozen=True)
@@ -416,6 +421,8 @@ class _Scope:
                 if error is None and node.has_active_descendants():
                     error = TrackingError("Await all child tasks before leaving their parent scope")
                 outcome = _outcome(error)
+                if outcome == TaskState.SUCCEEDED and status._no_result:
+                    outcome = TaskState.NO_RESULT
                 description = _description(error)
                 node.finalize_groups(now, outcome, description)
                 node.active = False
@@ -501,3 +508,7 @@ def set_total(total: int | None) -> None:
 
 def record_attempt(*, message: str | None = None) -> None:
     get_status().record_attempt(message=message)
+
+
+def no_result() -> None:
+    get_status().no_result()

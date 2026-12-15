@@ -17,6 +17,7 @@ _styles = {
     TaskState.PENDING: "dim",
     TaskState.RUNNING: "cyan",
     TaskState.SUCCEEDED: "green",
+    TaskState.NO_RESULT: "dim",
     TaskState.FAILED: "red",
     TaskState.CANCELLED: "yellow",
 }
@@ -26,6 +27,9 @@ def _label(node: TaskSnapshot) -> Text:
     label = Text(f"{node.state.icon} ", style=_styles[node.state])
 
     label.append(node.name, style="")
+
+    if node.state == TaskState.NO_RESULT:
+        label.append(" | No result", style="")
 
     if node.message is not None:
         label.append(f" | {node.message}", style="")
@@ -71,7 +75,7 @@ def _tree(snapshot: SessionSnapshot, *, collapse: bool = False) -> Tree:
         children = [inspect(child) for child in node.children]
         has_active = not node.state.terminal or node.child_counts.active > 0 or any(active for _, active, _ in children)
         successful = (
-            node.state == TaskState.SUCCEEDED
+            node.state.successful
             and node.child_counts.failed == 0
             and node.child_counts.cancelled == 0
             and not has_active

@@ -49,6 +49,74 @@ def test_native_taskgroups_and_context_local_updates() -> None:
     assert len({node.id, *(child.id for child in node.children)}) == 3
 
 
+def test_no_result_is_explicit_and_counts_as_success() -> None:
+    tracker = ts.StatusTracker()
+    handles: list[ts.TaskStatus] = []
+
+    @ts.asyncstatus("lookup")
+    async def lookup(found: bool) -> str | None:
+        if not found:
+            handles.append(ts.get_status())
+            ts.no_result()
+            assert root(tracker).children[-1].state == ts.TaskState.RUNNING
+            return None
+        return "found"
+
+    @ts.asyncstatus("root", total=3)
+    async def work() -> list[str | None]:
+        results = [await lookup(True), await lookup(False)]
+        with ts.task("ordinary None"):
+            pass
+        return results
+
+    assert asyncio.run(tracker.run(work())) == ["found", None]
+    snapshot = tracker.snapshot()
+    node = root(tracker)
+    assert snapshot.state == ts.TaskState.SUCCEEDED
+    assert [child.state for child in node.children] == [
+        ts.TaskState.SUCCEEDED,
+        ts.TaskState.NO_RESULT,
+        ts.TaskState.SUCCEEDED,
+    ]
+    assert node.progress == ts.ProgressSnapshot(completed=3, total=3, remaining=0)
+    assert node.child_counts == ts.ChildCounts(total=3, succeeded=3, failed=0, cancelled=0, active=0)
+    assert node.children[1].state.terminal
+    assert ts.SessionSnapshot.model_validate_json(snapshot.model_dump_json()) == snapshot
+    with pytest.raises(ts.TrackingError, match="closed"):
+        handles[0].no_result()
+    ts.no_result()
+
+
+@pytest.mark.parametrize("error", [ValueError("failure"), asyncio.CancelledError("cancelled")])
+def test_no_result_does_not_override_errors(error: BaseException) -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("lookup")
+    async def lookup() -> None:
+        ts.no_result()
+        raise error
+
+    with pytest.raises(type(error)):
+        asyncio.run(tracker.run(lookup()))
+    assert root(tracker).state == (
+        ts.TaskState.CANCELLED if isinstance(error, asyncio.CancelledError) else ts.TaskState.FAILED
+    )
+
+
+def test_no_result_with_inline_and_sync_scopes() -> None:
+    tracker = ts.SyncStatusTracker()
+    with tracker, ts.task("root") as handle:
+        with ts.task("empty") as child:
+            child.no_result()
+        handle.no_result()
+    snapshot = tracker.snapshot()
+    assert snapshot.state == ts.TaskState.SUCCEEDED
+    assert snapshot.root is not None
+    assert snapshot.root.state == ts.TaskState.NO_RESULT
+    assert snapshot.root.children[0].state == ts.TaskState.NO_RESULT
+    assert snapshot.root.child_counts.succeeded == 1
+
+
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("ignore_children", [False, True])
 def test_ignore_children_only_hides_descendants_in_snapshots(nested: bool, ignore_children: bool) -> None:

@@ -97,6 +97,40 @@ def test_failed_attempt_then_success_keeps_failure_count_and_old_handles_closed(
     assert group.state == ts.TaskState.SUCCEEDED
 
 
+@pytest.mark.parametrize("last_empty", [False, True])
+def test_no_result_waiter_attempts_are_independent(last_empty: bool) -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("check")
+    async def check(empty: bool) -> None:
+        if empty:
+            ts.no_result()
+
+    @ts.asyncstatus("wait", waiter=True, total=1)
+    async def wait() -> None:
+        await check(not last_empty)
+        node = tracker.snapshot().root
+        assert node is not None
+        assert node.children[0].state == ts.TaskState.RUNNING
+        assert node.children[0].attempt_summary is not None
+        assert node.children[0].attempt_summary.latest_state == (
+            ts.TaskState.SUCCEEDED if last_empty else ts.TaskState.NO_RESULT
+        )
+        await check(last_empty)
+
+    asyncio.run(tracker.run(wait()))
+    node = tracker.snapshot().root
+    assert node is not None
+    group = node.children[0]
+    expected = ts.TaskState.NO_RESULT if last_empty else ts.TaskState.SUCCEEDED
+    assert group.state == expected
+    assert group.attempt_summary is not None
+    assert group.attempt_summary.latest_state == expected
+    assert group.attempt_summary.failure_count == 0
+    assert node.progress.completed == 1
+    assert node.child_counts.succeeded == 1
+
+
 @pytest.mark.parametrize("stage", ["between", "between_after_failure", "during"])
 def test_cancelled_waiter_reports_cancelled_group_and_latest_attempt(stage: str) -> None:
     async def run() -> None:

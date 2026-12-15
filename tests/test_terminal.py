@@ -8,7 +8,7 @@ import pytest
 from rich.console import Console
 
 import asyncio_task_status as ts
-from asyncio_task_status.renderer.terminal import TerminalRenderer, _tree  # pyright: ignore[reportPrivateUsage]
+from asyncio_task_status.renderer.terminal import TerminalRenderer, _label, _tree  # pyright: ignore[reportPrivateUsage]
 
 
 def test_redirected_output_is_one_literal_final_tree() -> None:
@@ -35,6 +35,34 @@ def test_redirected_output_is_one_literal_final_tree() -> None:
     assert "1/2 children" in rendered
     assert "1 remaining" in rendered
     assert "\x1b" not in rendered
+
+
+def test_no_result_is_dim_labeled_and_collapses_as_success() -> None:
+    tracker = ts.StatusTracker()
+    snapshots: list[ts.SessionSnapshot] = []
+
+    @ts.asyncstatus("root")
+    async def work() -> None:
+        with ts.task("branch"), ts.task("empty lookup"):
+            ts.no_result()
+        with pytest.raises(ValueError), ts.task("failure"):
+            raise ValueError("lookup failed")
+        snapshots.append(tracker.snapshot())
+
+    asyncio.run(tracker.run(work()))
+    snapshot = snapshots[0]
+    assert snapshot.root is not None
+    empty = snapshot.root.children[0].children[0]
+    label = _label(empty)
+    assert label.style == "dim"
+    assert "○ empty lookup | No result" in label.plain
+    output = StringIO()
+    Console(file=output, width=240).print(_tree(snapshot, collapse=True))
+    assert "1 successful task collapsed" in output.getvalue()
+    assert "lookup failed" in output.getvalue()
+    output = StringIO()
+    Console(file=output, width=240).print(_tree(tracker.snapshot()))
+    assert "○ empty lookup | No result" in output.getvalue()
 
 
 def test_interactive_renderer_cleans_up_refresh_task() -> None:

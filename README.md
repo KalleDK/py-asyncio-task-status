@@ -121,9 +121,11 @@ tracking. Late children inheriting a closed scope raise `TrackingError`.
   a session. It does not start a session.
 - `update(message=..., total=...)`, `set_total(total)`, and
   `record_attempt(*, message=None)` update the innermost active scope.
+- `no_result()` marks the innermost scope as completed without a result.
 - `TaskStatus.update(...)`, `TaskStatus.set_total(...)`, and
-  `TaskStatus.record_attempt(...)` update a specific scope. Retained handles
-  refer to their original scope and are closed when that scope exits.
+  `TaskStatus.record_attempt(...)` update a specific scope;
+  `TaskStatus.no_result()` marks it as having no result. Retained handles refer
+  to their original scope and are closed when that scope exits.
 - `StatusTracker.snapshot()` returns a detached `SessionSnapshot`.
 - `SyncStatusTracker()` activates a synchronous session with `with tracker:`;
   `snapshot()` returns the same detached `SessionSnapshot` shape.
@@ -142,6 +144,23 @@ are reusable.
 - Progress counts each successful direct logical child once. Grandchildren and
   repeated polling attempts do not count again. Failed/cancelled children are
   separate counts, not successful work.
+- Use `ts.no_result()` when a successful operation found nothing, for example:
+
+  ```python
+  @ts.asyncstatus("Look up customer")
+  async def lookup_customer(database, customer_id):
+      customer = await database.find(customer_id)
+      if customer is None:
+          ts.no_result()
+      return customer
+  ```
+
+  The scope remains running until it exits, then becomes `no_result`. This
+  counts as success in progress, child counts, and terminal collapsing. An
+  exception or cancellation takes precedence. Ordinary `None` returns are still
+  `succeeded` unless explicitly marked. The session itself still succeeds.
+  Run `uv run examples/no_result.py` (or add `--json`) to see parallel database
+  lookups with both found and empty results.
 - Use `ts.set_total(total)` or `ts.update(message=..., total=...)` to set or
   revise the expected child count. Totals may be unknown (`None`) or zero. A
   known total cannot be below the number of registered children, and
@@ -163,6 +182,7 @@ are reusable.
   waiter exits; its latest attempt outcome is reported separately. If the
   waiter is cancelled, the group is cancelled even if its latest check
   succeeded; that check's outcome remains available in `attempt_summary`.
+  Marking one check as `no_result` does not affect a subsequent check.
 - For uninstrumented polling, call `ts.record_attempt(message=...)` explicitly.
   Do not double-count a check already recorded by automatic consolidation.
 
@@ -243,7 +263,8 @@ strings, counts and durations are JSON numbers, unknown or not-applicable values
 are `null`, and children are arrays. Durations are nonnegative finite seconds;
 Python snapshot fields use `datetime.timedelta`. The `error` and
 `attempt_summary.latest_error` fields are lightweight descriptions, not
-exception or traceback objects.
+exception or traceback objects. A task or latest attempt can have the state
+`no_result`; it is terminal and included in the `succeeded` child count.
 
 `progress.remaining` is `total - completed` when a total is known, otherwise
 `null`. It includes failed and cancelled children. Use `child_counts` to
@@ -297,6 +318,7 @@ is an async context manager; `refresh_interval` must be a positive
 `datetime.timedelta`. It uses Rich Live on an interactive terminal and emits one
 final tree when output is redirected. Task names and messages are literal text,
 not markup. States are labeled in text, not just color.
+Tasks marked `no_result` display a dim `○` and a "No result" label.
 
 During live rendering, completed branches with entirely successful descendants
 are collapsed, even while a sibling is running. Siblings remain separate while

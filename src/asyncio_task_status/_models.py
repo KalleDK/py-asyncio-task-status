@@ -41,12 +41,17 @@ class TaskState(StrEnum):
     PENDING = "pending", "⏳"
     RUNNING = "running", "⚙️"
     SUCCEEDED = "succeeded", "✅"
+    NO_RESULT = "no_result", "○"
     FAILED = "failed", "❌"
     CANCELLED = "cancelled", "⏹️"
 
     @property
     def terminal(self) -> bool:
         return self not in (TaskState.PENDING, TaskState.RUNNING)
+
+    @property
+    def successful(self) -> bool:
+        return self in (TaskState.SUCCEEDED, TaskState.NO_RESULT)
 
 
 class _Snapshot(BaseModel):
