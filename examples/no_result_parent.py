@@ -1,4 +1,5 @@
 import asyncio
+import random
 
 import asyncio_task_status as ts
 from asyncio_task_status.renderer.terminal import TerminalRenderer
@@ -8,7 +9,8 @@ from asyncio_task_status.renderer.terminal import TerminalRenderer
 async def lookup_catalog(name: str) -> None:
     ts.update(message=name)
     await asyncio.sleep(2.5)
-    ts.no_result()
+    if not random.choice([True, False, False, False]):
+        ts.no_result()
 
 
 @ts.asyncstatus("Search catalog", total=2)
