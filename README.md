@@ -159,6 +159,11 @@ are reusable.
   counts as success in progress, child counts, and terminal collapsing. An
   exception or cancellation takes precedence. Ordinary `None` returns are still
   `succeeded` unless explicitly marked. The session itself still succeeds.
+  A successful task with one or more children is also marked `no_result`
+  automatically when all its direct children are `no_result`; mixed child
+  outcomes leave the parent `succeeded`. Run
+  `uv run examples/no_result_parent.py` to see this behavior with a terminal
+  display and nested sibling tasks (the example takes about 10 seconds).
   Run `uv run examples/no_result.py` (or add `--json`) to see parallel database
   lookups with both found and empty results.
 - Use `ts.set_total(total)` or `ts.update(message=..., total=...)` to set or

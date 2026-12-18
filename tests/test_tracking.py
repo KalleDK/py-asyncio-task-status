@@ -87,6 +87,33 @@ def test_no_result_is_explicit_and_counts_as_success() -> None:
     ts.no_result()
 
 
+def test_parent_with_only_no_result_children_is_no_result() -> None:
+    tracker = ts.StatusTracker()
+
+    @ts.asyncstatus("lookup")
+    async def lookup() -> None:
+        ts.no_result()
+
+    @ts.asyncstatus("group", total=2)
+    async def group() -> None:
+        await lookup()
+        await lookup()
+
+    @ts.asyncstatus("root")
+    async def work() -> None:
+        await group()
+        await group()
+
+    asyncio.run(tracker.run(work()))
+    node = root(tracker)
+    assert node.state == ts.TaskState.NO_RESULT
+    assert [child.state for child in node.children] == [ts.TaskState.NO_RESULT, ts.TaskState.NO_RESULT]
+    assert all(
+        [child.state for child in group.children] == [ts.TaskState.NO_RESULT, ts.TaskState.NO_RESULT]
+        for group in node.children
+    )
+
+
 @pytest.mark.parametrize("error", [ValueError("failure"), asyncio.CancelledError("cancelled")])
 def test_no_result_does_not_override_errors(error: BaseException) -> None:
     tracker = ts.StatusTracker()

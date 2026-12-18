@@ -425,6 +425,12 @@ class _Scope:
                     outcome = TaskState.NO_RESULT
                 description = _description(error)
                 node.finalize_groups(now, outcome, description)
+                if (
+                    outcome == TaskState.SUCCEEDED
+                    and node.children
+                    and all(child.state == TaskState.NO_RESULT for child in node.children)
+                ):
+                    outcome = TaskState.NO_RESULT
                 node.active = False
                 if node.grouped:
                     node.latest_state = outcome
